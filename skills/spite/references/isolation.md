@@ -30,6 +30,8 @@ Each session also gets a scrubbed environment: auto memory off, hosted connector
 | tester | clean | no | no | `spec/`, `tests/`, `qa/answers/`, `reports/`, `INTERFACE.md`, `README.md` | `tests/` |
 | emit | clean | no | no | the clean repo | `README.md`, `docs/` |
 
+The runner excludes previous release evidence (`provenance/` and `PROVENANCE.md`) from clean-side sessions. On updates, Claude Code sessions lose recursive search tools so searches cannot return prior source material. Docker gets a temporary snapshot without these files, Git history, records, tooling directories or symbolic links. The original evidence stays in the release repository. Roles interact with the workspace only through the runner.
+
 No role can read or write `.git`, `.claude`, `.codex`, `.agents`, `.spite` or `records/`.
 
 ### Crossing the gate

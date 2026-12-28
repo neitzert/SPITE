@@ -26,6 +26,8 @@ Some of these carry the incumbent's name or brand vocabulary (a format tag, a co
 
 Keep the conformance checklist's ids (C1, C2, ...) and its `(core)` marks exactly as they are, each item on its own line starting with its id. Tests are counted against those ids, so do not renumber, merge or drop items; reword an item if you must, under the same id.
 
+Before finishing, compare the revised contract with the saved documentation. Check exit codes, defaults, date boundaries, field names, versions and required format identifiers. Preserve exact values when compatibility depends on them. Never invent a replacement format signature. Verify each earlier finding against the current reviewed file before making a correction.
+
 Do not weaken the spec. A requirement that loses its expression must keep its function. If stripping something would lose a behaviour, rewrite the behaviour in plain words of your own. Do not add requirements either.
 
 **`spec/reviewer-notes.md`**: a short list of what you removed or rewrote and why, grouped by kind, plus anything you were unsure about. This file stays on this side, so you may quote here.

@@ -236,6 +236,32 @@ def verify_bundle(path):
     crossed = [rec for items in sides.values() for _, _, rec in items if rec.get("other_side_head_sha256")]
     if crossed and not any(m.startswith("dirty: ") or m.startswith("clean: ") for m in problems):
         good(f"{len(crossed)} cross-links between the two sides resolve")
+    # From 0.2.1 the freeze names the specific passing review. Compare the
+    # exact inputs before newline normalization, including any update delta.
+    reviews = {}
+    last_freeze = None
+    for seq, p, rec in sides["dirty"]:
+        if rec.get("step") == "review":
+            reviews[seq] = rec
+        if rec.get("step") != "freeze" or rec.get("result") != "pass":
+            continue
+        last_freeze = rec.get("checks", {})
+        if "review_seq" not in last_freeze:
+            continue  # older records did not bind the review
+        review = reviews.get(last_freeze["review_seq"], {})
+        inputs = {e["path"]: e["sha256"] for e in rec.get("inputs", [])}
+        outputs = {e["path"]: e["sha256"] for e in review.get("outputs", [])}
+        names = ["spec/reviewed-spec.md"]
+        if last_freeze.get("delta_sha256"):
+            names.append("spec/reviewed-delta.md")
+        if review.get("result") != "pass" or any(
+                not inputs.get(name) or inputs[name] != outputs.get(name) for name in names):
+            bad(f"{p.name} does not match the recorded review")
+    if last_freeze and last_freeze.get("delta_sha256"):
+        delta = root / "frozen-delta.md"
+        if not delta.is_file() or sha256_file(delta) != last_freeze["delta_sha256"]:
+            bad("published update delta does not match its freeze record")
+
     if frozen:
         # A product can be updated: each update freezes a new spec. Walking the build side in
         # order, the spec in force is the one most recently received, and every record must name

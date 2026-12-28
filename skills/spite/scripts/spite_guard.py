@@ -116,6 +116,10 @@ def decide(policy, root, call):
         return False, f"tool {tool} is not available to the {policy.get('role')} role", tool
 
     lock_problem = check_spec_lock(policy, root)
+    if not lock_problem and policy.get("delta_lock"):
+        lock_problem = check_spec_lock({"spec_lock": policy["delta_lock"]}, root)
+        if lock_problem:
+            lock_problem = "update delta: " + lock_problem
     if lock_problem:
         return False, lock_problem, ""
 

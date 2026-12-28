@@ -1,4 +1,4 @@
-# SPITE 0.2.0
+# SPITE 0.2.1
 
 **Survey · Partition · Isolate · Test · Emit**
 
@@ -56,12 +56,18 @@ The command is then `/spite:spite`.
 
 **In the Claude apps.** Run `python skills/spite/scripts/spite.py package` and upload the `spite.skill` file it writes. There SPITE can explain itself, but it cannot run: the pipeline needs a configured provider and uses git and a container runtime on your own machine.
 
+### Upgrading from 0.2.0
+
+Run `spite config TARGET --effective` to see where each role sends its inputs. To change only the auditor, run `spite config TARGET --role auditor --provider ollama --model MODEL`. Restore the side default with `spite config TARGET --role auditor --reset-role`. For local Ollama sessions, use `spite config TARGET --local-only` after selecting installed models for all roles.
+
+A changed spec or update delta now needs a fresh review. Rerun review for pending updates reviewed under 0.2.0, which did not record the delta. Existing release evidence stays in place. The runner excludes it from later clean-side roles and sandboxed tests.
+
 ### What you need
 
 | | |
 |---|---|
 | Role provider | Claude Code 2.1.259 or later, or a supported API with function calling |
-| Python | 3.9 or later |
+| Python | 3.10 or later |
 | git | with your name and email set |
 | Docker | or another sandbox, for running the tests of what gets built |
 
@@ -128,7 +134,7 @@ macOS has not been tried. If you run it there and something breaks, `doctor` and
 
 ## Working on SPITE
 
-Three self-tests need no model sessions and cost nothing. Set `SPITE_TEST_DOCKER=1` for the API suite to also run a full pipeline with scripted responses, Docker and provenance verification. Each gate has a planted failure it must catch.
+Three self-tests need no model sessions and cost nothing. Set `SPITE_TEST_DOCKER=1` for the API suite to also run an initial release and an update with scripted responses, Docker and provenance verification. Each gate has a planted failure it must catch.
 
 ```
 python -I skills/spite/scripts/selftest_guard.py skills/spite/scripts/spite_guard.py
@@ -137,6 +143,23 @@ python -I skills/spite/scripts/selftest_api.py
 ```
 
 `claude plugin validate .` checks the plugin and marketplace files.
+
+### Live benchmarks
+
+Review allows one automatic correction per invocation. For copied text, marks and source URLs, SPITE sends the affected lines to the reviewer with file tools disabled. The runner validates the replacements and checks the full spec and any update delta before a fresh audit. Broader issues use a full review. Open decisions and failed sessions stop the run. Each extra model session has its own limits and may incur charges. Use `spite review TARGET --corrections 0` for a single round.
+
+The `review_rounds` section of each benchmark report records the number of targeted passages, remaining failures, session problems and audit result for each attempt. A zero passage count indicates a full review.
+
+Run the same synthetic task with different models. Replace the model names with installed, tool-capable models. Use Git and Docker with the Python test image available.
+
+```sh
+python -I skills/spite/scripts/benchmark.py --out work/bench --case words --model MODEL
+python -I skills/spite/scripts/benchmark.py --out work/bench --case habits --model MODEL --role auditor OTHER_MODEL
+```
+
+Each invocation creates a new private workspace and runs until a gate fails or the local release passes provenance verification. The `words` case uses a short word-count manual. The `habits` case uses the bundled habit tracker. The runner skips registry name checks and never publishes. Compare the last passing stage and elapsed seconds in each `benchmark.json`. A pass covers the pipeline and model-generated tests. It does not independently establish product correctness.
+
+The default is local-only Ollama. To use a configured alternative, explicitly pass `--provider compatible`, `--provider openai` or `--provider claude`. These choices may send inputs externally and incur charges. The benchmark ignores global model and provider environment overrides. Repeat `--role ROLE MODEL` for different roles. The default limits are 600 seconds per session and 24 requests per API session. Adjust with `--timeout` and `--max-requests`. See [provider setup](skills/spite/references/providers.md).
 
 ## Licence
 

@@ -20,6 +20,8 @@ If the spec is ambiguous in a way that matters, write the question to `qa/questi
 
 ## What to produce
 
+Leave all tests to the independent tester. Do not write scratch files, test scripts or test harnesses anywhere in the repository. Once the implementation and interface guide are complete, stop calling tools and return your summary.
+
 - The implementation, in whatever layout suits the language. Prefer the language's standard library; add a dependency only when the spec cannot reasonably be met without it, and declare it in the usual manifest.
 - `INTERFACE.md`: exactly how to start and call the product, with a short example for each operation, and a "Decisions" list for anything the spec left open. Testers who cannot see your code write black-box tests from the spec and this file, so it must be precise and complete.
 - If the spec describes an import or interchange format, implement the import.

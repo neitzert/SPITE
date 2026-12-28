@@ -35,6 +35,7 @@ Write only inside `survey/`.
 
 - `id`: S1, S2, ...
 - `url`: the exact address you read
+- `title`: page title or a short descriptive label
 - `accessed`: today's date as YYYY-MM-DD
 - `kind`: marketing, docs, api, pricing, integration, changelog, terms or other
 - `access`: `public`, or `account` only when account observation is allowed

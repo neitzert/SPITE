@@ -10,7 +10,10 @@ Your tests are the ship gate, so they have to be independent of the code they ju
 
 ## How to write the tests
 
-- Work through the spec's conformance checklist. Write at least one test for every item, the `(core)` items first. Put the checklist id in each test's name, for example `test_c4_duplicate_checkin_rejected`. This is counted: a core item whose id appears in no test blocks the release, and a test citing an id the spec does not have is reported.
+- Trace each concrete input against the exact rule in the spec before choosing an expected result. Identify which characters are separators and which are data. Distinguish zero-length input (zero bytes in total) from input containing NUL characters. If a phrase is ambiguous, use the definition in the rest of the spec and record any unresolved conflict.
+- On a correction run, read the failing tests and derive the expected result independently of the observed output. Preserve coverage and all valid assertions. If a fixture encodes the wrong condition, correct the fixture and retain the original case separately when its behavior is specified.
+
+- Work through the spec's conformance checklist. Write at least one test for every item, the `(core)` items first. Put the checklist id in each test's name, using the pattern `test_<id>_<behavior>` with the behavior from this spec. This is counted: a core item whose id appears in no test blocks the release, and a test citing an id the spec does not have is reported.
 - The tests run in a container that holds this repo read-only, with no network. Write nothing inside the repo: use temporary directories for every file the tests create.
 - Drive the product only through the interface described in `INTERFACE.md`: its command line, its public entry points or its network interface. Do not import private helpers or reach into internal files.
 - Where `INTERFACE.md` and the spec disagree about behaviour, test the spec. `INTERFACE.md` tells you how to call the product, not what the right answer is.

@@ -21,14 +21,20 @@ Read `spec/reviewed-spec.md` line by line against `survey/` (the observation log
 
 Do not report functional requirements as problems. "A duplicate check-in is rejected" is function and belongs in the spec. Do not report interop identifiers that sit under the spec's Interfaces or Interchange sections and that existing data or integrations would break without.
 
+## Verify the evidence
+
+Read the saved pages in `survey/raw/` when available, then reread `spec/reviewed-spec.md` last. The survey is evidence for comparison. Only material present in the reviewed document can be a finding. For updates, also check `spec/reviewed-delta.md`.
+
+Before reporting each issue, locate a short exact excerpt in the reviewed document and verify its line number. Discard claims you cannot substantiate. Generic technical vocabulary and required observable behavior are functional. Check `interop_literals` in `spite.json` before flagging a format signature. Its necessary use in a file contract and its declaration in the interop list are allowed. Flag unrelated uses.
+
 ## What to write
 
 Write only `spec/audit-findings.md`. One finding per line, in exactly this form:
 
-`- FINDING: <section or line> | <kind> | <what is there and why it is expression, not function>`
+`- FINDING: <reviewed file and line> | <kind> | <short exact excerpt and why it is distinctive expression>`
 
 Kinds: `name`, `wording`, `sample`, `structure`, `exactness`, `design`.
 
 If, after a real search, you find nothing, write the single line `NONE`. Do not invent findings to have something to say; a false finding costs a review round. Do not quote the vendor's text at length; a few words are enough to locate the problem.
 
-Finish with one line saying how many findings you wrote.
+Keep the count out of the file. After writing the file, report the count in your final chat reply only.

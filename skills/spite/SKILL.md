@@ -15,9 +15,11 @@ There are two repos per target and one gate between them:
 
 ## Choose the session provider
 
+To save a role choice, use `spite config TARGET --role ROLE --provider PROVIDER --model MODEL`. Use `--reset-role` in place of the provider and model to restore inheritance. Check global flags and environment overrides, which take precedence over saved choices. The blind reader follows the builder unless explicitly configured.
+
 In Codex, invoke this skill with `$spite` and use `$spite help` for help. Only offer the hint hooks in Claude Code. The host coordinates the pipeline. Always use the runner for role work, including in Codex.
 
-Keep existing workspace choices. For a new setup, use the user's chosen provider. If unclear, establish where role inputs may be sent before starting sessions. Read [provider setup](references/providers.md) for OpenAI, Ollama or another Chat Completions server. Pass the selected provider and model to doctor, demo or init. API roles require saved research, human terms review and a tool-capable model. Live research and scout require Claude Code. Never silently switch providers.
+Keep existing workspace choices. For a new setup, use the user's chosen provider. If unclear, establish where role inputs may be sent before starting sessions. Read [provider setup](references/providers.md) for OpenAI, Ollama or another Chat Completions server. Pass the selected provider and model to doctor, demo or init. API roles require saved research, human terms review and a tool-capable model. Live research and scout require Claude Code. Never silently switch providers. Inspect `spite config <target> --effective` before using an existing workspace. Flag any unexpected overrides before sending inputs. For local-only role sessions, use the installed Ollama model and enable `--local-only` on init, demo or config. Only use `doctor --probe` when an inference request is intended.
 
 ## How to open
 
@@ -63,7 +65,7 @@ Ask the user which target to work on. Do not pick one for them and do not start 
 
 ## Commands
 
-Resolve `scripts/spite.py` relative to this SKILL.md and invoke it with `python -I` (Python 3, standard library only; `spite` and `spite.cmd` wrappers sit beside it). Run it from the folder that should hold the two repos, or pass `--root`.
+Resolve `scripts/spite.py` relative to this SKILL.md and invoke it with `python -I` (Python 3.10 or later, standard library only; `spite` and `spite.cmd` wrappers sit beside it). Run it from the folder that should hold the two repos, or pass `--root`.
 
 | Step | Command | What it does |
 |---|---|---|
@@ -72,7 +74,7 @@ Resolve `scripts/spite.py` relative to this SKILL.md and invoke it with `python 
 | Terms | `spite terms <target>`, then `spite terms <target> --decision live\|saved\|stop --note "..."` | Notes the target's terms of use, then records the user's decision on how the survey may read the site |
 | Survey | `spite survey <target> [--from-dir <folder>]` | Dirty side: observation log and dated source list, from the live site or from saved copies |
 | Partition | `spite partition <target>` | Dirty side, no web: draft functional spec in new words |
-| Review | `spite review <target> [--note "..."]` | Dirty side: strips expressive material, then lints the result |
+| Review | `spite review <target> [--corrections 0] [--note "..."]` | Reviews and checks the spec with one optional correction |
 | Freeze | `spite freeze <target>` | Hashes the reviewed spec and carries it across the gate |
 | Build | `spite build <target> [--fix]` | Clean side, fresh session: implementation from the frozen spec |
 | Q&A | `spite qa <target>` | Carries builders' questions to the reviewer and reviewed answers back |
@@ -104,11 +106,13 @@ Run them in order. Each prints what to run next and writes a record. A step that
 
 **Survey.** It runs only after the terms decision. `--from-dir <folder>` surveys copies of public pages a person saved, instead of the live web; under a `saved` decision that is the only mode. A survey can be run again to fill gaps: it keeps the earlier log and extends it. If an earlier survey should not be used at all (it ran in a mode the user has since ruled out, or a source turned out to be tainted), run `spite survey <target> --set-aside --note "..."`: its output moves where no role can read it, its record stays in the chain, and the next survey starts clean. Never delete survey material by hand. Read the log's Gaps section afterwards. The page-reading tool often returns a summary, not the page's text, so where exact field names and numbers matter (an API reference, a file format), ask the user to save the vendor's published schema or reference pages into a folder and run a second pass over them with `--from-dir`.
 
-**Review.** The reviewer strips names and expressive material, then the runner lints the result. It fails on any listed mark, any source address, any run of eight or more consecutive words shared with the survey material, any interop literal the user has not approved, and any decision left open in the text. When it fails, rerun `spite review`; the reviewer is handed the lint report and fixes it. Use `--note "..."` to pass a decision of the user's, which is recorded. `--lint-only` rechecks the reviewed spec without a new review session, for when it was edited by hand on the dirty side.
+**Review.** The reviewer removes names and expressive material. The runner checks for listed marks, source addresses, runs of eight or more consecutive words from the survey, unapproved interop literals and open decisions. It records a failed round before allowing one automatic correction for actionable findings. Use `--corrections 0` for a single round. Each additional session has its own request and spending limits. Use `--note "..."` for a recorded operator decision. `--lint-only` runs checks without model calls or approval. After any edit to the reviewed spec or delta, rerun review before freezing.
 
 Interop literals are the user's call, not yours and not the reviewer's. If the lint reports an unapproved literal (a format tag or header name that contains the target's name), tell the user what it is and why interoperability needs it. If they approve, add it to `interop_literals` in the dirty `spite.json` and rerun the review; if not, rerun and the reviewer removes it.
 
-After the reviewer, a **second reader** goes through the spec against the survey with one aim: to find names, wording, sample values and source-shaped structure the reviewer left in. Its findings land in the lint report as failures and the next review round fixes them. Expect three or four rounds on a first spec; that is the check working. If it will not converge, tell the user what is still being flagged. They can end it with `--skip-audit --note "..."`, which is recorded.
+Once the automated checks pass, a **second reader** compares the spec with the survey for names, wording, sample values and structure. Findings go into the lint report. A correction must change the text, preserve checklist IDs, core flags and approved literals, pass the checks and receive a fresh audit. If review still fails, report what remains and inspect the findings before retrying. An explicit operator override with `--skip-audit --note "..."` is recorded and disables automatic correction.
+
+For localized findings, the reviewer receives numbered passages without file tools. The runner validates and applies the proposed replacements, then rechecks the full documents. Inspect any rewritten requirements for changes in meaning.
 
 **Freeze.** This is a checkpoint for a person. Show the user where `spec/reviewed-spec.md` is and wait for them to say it may be frozen. Once frozen, the spec is what the builders get and what gets published.
 
@@ -179,7 +183,7 @@ Be straight with the user about these; details are in `references/isolation.md`.
 - It controls what material a build session could reach. It cannot certify what a builder already knew, and a language model may have read the target's public pages in training. The clean repo's neutral codename keeps the target's name off the clean side, which helps and does not solve it.
 - The scan finds names, addresses, identical files, copied runs of text, and survey-side identifiers and short wording. It does not find paraphrase, and it cannot judge similarity of design.
 - The blind test asks one reader once. A pass means that reader did not recognise the product, not that nobody could.
-- The test run executes code the build sessions wrote. It runs in a container with no network and a read-only copy of the clean repo by default. `--unsandboxed` removes that protection, and the release's provenance file then says so.
+- The test run executes code the build sessions wrote. It runs in a container with no network and a read-only copy of the product without Git history, records or prior release evidence by default. `--unsandboxed` removes that protection, and the release's provenance file then says so.
 - The record chain shows the published records are complete and unaltered. It cannot show they are true. Signed commits tie the record to the operator's key, and pushes to a private host give outside dates; neither stops an operator from writing a false record in the first place.
 - It is a record of process, not legal advice. A release aimed at a real company deserves a lawyer's read first.
 

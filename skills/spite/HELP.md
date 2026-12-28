@@ -77,7 +77,9 @@ For a product called `acme`, in the folder you run it from:
 
 `spite package` writes the whole skill as one file, `spite.skill`, which is what an upload form or another person needs. A single `.md` file is not the skill: the scripts and role files have to travel with it.
 
-Use `$spite` in Codex or `/spite` in Claude Code. The local runner uses git, a container runtime and your chosen provider. Claude Code is the default. For OpenAI, Ollama or another Chat Completions server, see references/providers.md and run `spite --provider PROVIDER --model MODEL doctor`. API roles use saved pages and require function calling. Uploaded to the Claude apps it can explain itself, but the pipeline only runs where those are available.
+Use `$spite` in Codex or `/spite` in Claude Code. Use `spite providers` to list the choices and `spite config TARGET --effective` to check overrides. The local runner uses Python 3.10 or later, git, a container runtime and your chosen provider. Claude Code is the default. For OpenAI, Ollama or another Chat Completions server, see references/providers.md and run `spite --provider PROVIDER --model MODEL doctor`. API roles use saved pages and require function calling. Uploaded to the Claude apps it can explain itself, but the pipeline only runs where those are available.
+
+Save an exception with `spite config TARGET --role auditor --provider ollama --model MODEL`. Use `spite config TARGET --role auditor --reset-role` to inherit the research provider again.
 
 ## Commands, if you prefer to drive it yourself
 
