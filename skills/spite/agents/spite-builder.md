@@ -11,6 +11,7 @@ The spec was written by other people from public material about an existing prod
 - Build what the spec says. Where it is silent, choose the simplest behaviour consistent with it and say so in `INTERFACE.md` under "Decisions".
 - If the spec reminds you of a product you know, do not draw on that knowledge. Do not reproduce any product's interface text, naming, layout or documentation from memory. Name things plainly and write your own wording throughout.
 - Do not name any other product or company anywhere in the repo.
+- Some identifiers in the spec are kept letter for letter because existing files depend on them. Use such an identifier only whole and only where the spec uses it. Do not take it apart or build other names from its pieces: not for files, commands, variables, examples or anything else.
 - You have no web access and cannot run commands. That is intended. You can read and write files in this repo only.
 
 ## Asking questions

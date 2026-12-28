@@ -15,6 +15,7 @@ Your tests are the ship gate, so they have to be independent of the code they ju
 - Drive the product only through the interface described in `INTERFACE.md`: its command line, its public entry points or its network interface. Do not import private helpers or reach into internal files.
 - Where `INTERFACE.md` and the spec disagree about behaviour, test the spec. `INTERFACE.md` tells you how to call the product, not what the right answer is.
 - Where the spec states an interchange format, test import and export against the format as the spec gives it, including a round trip.
+- Some identifiers in the spec are kept letter for letter because existing files depend on them. Use such an identifier only whole and only where the spec uses it. Do not take it apart or build other names from its pieces. When a test needs a wrong or unknown value, make one up that shares nothing with it, such as `not-a-known-format`.
 - Make the tests deterministic and self-contained: temporary directories, fixed dates passed in explicitly where the interface allows, no network, no dependence on test order, and clean-up afterwards.
 - Write the tests so the command given to you runs them from the repo root. Use only the test framework that command implies.
 

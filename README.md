@@ -1,8 +1,8 @@
-# SPITE
+# SPITE 0.2.0
 
 **Survey · Partition · Isolate · Test · Emit**
 
-A clean-room build pipeline for [Claude Code](https://claude.com/claude-code). It takes one software product from its public documentation to an independent open-source release, and keeps the paperwork that shows how.
+A clean-room build pipeline for Codex, Claude Code and the terminal. It takes one software product from its public documentation to an independent open-source release, and keeps the paperwork that shows how.
 
 The name comes from the five stages. Any other reading is your own.
 
@@ -37,6 +37,10 @@ A repository on your machine, ready for you to publish, containing:
 
 ## Install
 
+**In Codex.** Copy `skills/spite` to `~/.agents/skills/spite`, start a new session and type `$spite help`. Codex coordinates the steps. Select a role provider separately.
+
+**From the terminal or a skill host.** Use Claude Code (the default), OpenAI, local Ollama or another OpenAI-compatible Chat Completions server. See [provider setup and demo commands](skills/spite/references/providers.md) for credentials, per-side settings and limitations. API roles use saved pages. Live research and scout require Claude Code.
+
 **As a plugin.** In Claude Code:
 
 ```
@@ -50,13 +54,13 @@ The command is then `/spite:spite`.
 
 **As a plain skill.** Copy the folder `skills/spite` to `~/.claude/skills/spite` to have it in every project, or to `.claude/skills/spite` inside one project. The command is then `/spite`.
 
-**In the Claude apps.** Run `python skills/spite/scripts/spite.py package` and upload the `spite.skill` file it writes. There SPITE can explain itself, but it cannot run: the pipeline starts Claude Code sessions and uses git and a container runtime on your own machine.
+**In the Claude apps.** Run `python skills/spite/scripts/spite.py package` and upload the `spite.skill` file it writes. There SPITE can explain itself, but it cannot run: the pipeline needs a configured provider and uses git and a container runtime on your own machine.
 
 ### What you need
 
 | | |
 |---|---|
-| Claude Code | 2.1.259 or later |
+| Role provider | Claude Code 2.1.259 or later, or a supported API with function calling |
 | Python | 3.9 or later |
 | git | with your name and email set |
 | Docker | or another sandbox, for running the tests of what gets built |
@@ -70,7 +74,7 @@ The command is then `/spite:spite`.
 /spite:spite run the demo
 ```
 
-The demo takes a made-up product through the whole process. It needs about 20 minutes and a few dollars of model usage, and touches nothing real. A second made-up release is included for trying an update.
+The demo takes a made-up product through the whole process. It needs about 20 minutes and, depending on the model, from a few dollars to around twenty of model usage, and touches nothing real. A second made-up release is included for trying an update. From a terminal the command is `python skills/spite/scripts/spite.py demo demo`: the last word is the name the made-up target goes by in your workspace.
 
 [`skills/spite/HELP.md`](skills/spite/HELP.md) is the guide for people: what you can ask for, what you will be asked, and what it costs.
 
@@ -124,11 +128,12 @@ macOS has not been tried. If you run it there and something breaks, `doctor` and
 
 ## Working on SPITE
 
-Two self-tests need no model sessions and cost nothing. Each gate has a planted failure it must catch.
+Three self-tests need no model sessions and cost nothing. Set `SPITE_TEST_DOCKER=1` for the API suite to also run a full pipeline with scripted responses, Docker and provenance verification. Each gate has a planted failure it must catch.
 
 ```
 python -I skills/spite/scripts/selftest_guard.py skills/spite/scripts/spite_guard.py
 python -I skills/spite/scripts/selftest_runner.py
+python -I skills/spite/scripts/selftest_api.py
 ```
 
 `claude plugin validate .` checks the plugin and marketplace files.

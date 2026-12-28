@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I keeps the script's folder off the path
+import spite_api
 import spite_checks as sc  # noqa: E402
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
@@ -32,7 +33,7 @@ AGENTS = SKILL_DIR / "agents"
 ASSETS = SKILL_DIR / "assets"
 GUARD = SKILL_DIR / "scripts" / "spite_guard.py"
 
-ALWAYS_DENY = [".git", ".claude", ".spite", "records"]
+ALWAYS_DENY = [".git", ".claude", ".agents", ".codex", ".spite", "records"]
 ROLES = {
     "survey": dict(side="dirty", read_dirs=["survey"], read_files=["spite.json"],
                    write_dirs=["survey"], write_files=[]),
@@ -353,7 +354,7 @@ def load_agent(role):
 def claude_cmd():
     exe = shutil.which("claude")
     if not exe:
-        die("the 'claude' command is not on PATH; the runner launches each role as a headless Claude Code session")
+        die("the 'claude' command is not on PATH; select a configured API provider or install Claude Code")
     if exe.lower().endswith((".cmd", ".bat")):
         return ["cmd", "/c", exe]
     return [exe]
@@ -362,7 +363,7 @@ def claude_cmd():
 def session_env(ctx, side):
     env = dict(os.environ)
     for key in list(env):
-        if key.startswith("SPITE_"):
+        if key.startswith("SPITE_") or key == "OPENAI_API_KEY":
             del env[key]
     if side in ("clean", "blind"):
         needle = posix(ctx.dirty).lower()
@@ -410,6 +411,21 @@ def run_session(ctx, role, task, no_web=False, repo=None):
     meta, body = load_agent(role)
     tools = [t for t in meta["tools"] if not (no_web and t in ("WebFetch", "WebSearch"))]
 
+    provider_key = "dirty_provider" if side == "dirty" else "clean_provider"
+    provider = getattr(ctx.args, "provider", None) or ctx.cfg.get(provider_key) or "claude"
+    model = session_model(ctx, side)
+    if provider != "claude":
+        if ctx.args.budget is not None:
+            die("--budget requires Claude Code. API sessions cannot enforce a dollar limit.")
+        if "WebSearch" in tools or "WebFetch" in tools:
+            die("live terms, survey and scout require --provider claude. For saved pages, record "
+                "terms --decision saved --note ... and use survey --from-dir.")
+        try:
+            spite_api.endpoint(provider, model)
+        except ValueError as exc:
+            die(str(exc))
+        tools = [t for t in tools if t in spite_api.TOOLS]
+
     # The session's policy and settings files are named on its command line and show up in the
     # guard's refusal messages, so their path must not carry the target's name on the clean side.
     if side == "dirty":
@@ -447,26 +463,34 @@ def run_session(ctx, role, task, no_web=False, repo=None):
     (run_dir / "role.md").write_text(body, encoding="utf-8", newline="\n")
     (run_dir / "task.md").write_text(task, encoding="utf-8", newline="\n")
 
-    cmd = claude_cmd() + [
-        "-p", "--restricted", "--strict-mcp-config",
-        "--tools", ",".join(tools),
-        "--disallowedTools", "mcp__*",
-        "--settings", str(run_dir / "settings.json"),
-        "--append-system-prompt-file", str(run_dir / "role.md"),
-        "--permission-prompts", "none",
-        "--output-format", "json",
-    ]
-    model = session_model(ctx, side)
-    if model:
-        cmd += ["--model", model]
+    if provider == "claude":
+        env = session_env(ctx, side)
+        payload = task
+        cmd = claude_cmd() + [
+            "-p", "--restricted", "--strict-mcp-config",
+            "--tools", ",".join(tools),
+            "--disallowedTools", "mcp__*",
+            "--settings", str(run_dir / "settings.json"),
+            "--append-system-prompt-file", str(run_dir / "role.md"),
+            "--permission-prompts", "none",
+            "--output-format", "json",
+        ]
+        if model:
+            cmd += ["--model", model]
+        if ctx.args.budget:
+            cmd += ["--max-budget-usd", str(ctx.args.budget)]
+    else:
+        cmd = [sys.executable, "-I", str(SKILL_DIR / "scripts" / "spite_api.py")]
+        env = session_env(ctx, side)
+        for key in {"openai": ("OPENAI_API_KEY",), "compatible": ("SPITE_BASE_URL", "SPITE_API_KEY")}.get(provider, ()):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        payload = json.dumps(dict(provider=provider, model=model, policy=policy, body=body, task=task))
     note_model(ctx, side, model)
-    if ctx.args.budget:
-        cmd += ["--max-budget-usd", str(ctx.args.budget)]
-
-    print(f"  session: {role} ({side} side) in {repo.name}; tools: {', '.join(tools)}")
+    print(f"  session: {role} ({side} side, {provider}) in {repo.name}; tools: {', '.join(tools)}")
     try:
-        proc = subprocess.run(cmd, cwd=repo, input=task, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", env=session_env(ctx, side),
+        proc = subprocess.run(cmd, cwd=repo, input=payload, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", env=env,
                               timeout=ctx.args.timeout)
     except subprocess.TimeoutExpired:
         die(f"the {role} session ran past {ctx.args.timeout}s and was stopped")
@@ -494,13 +518,23 @@ def run_session(ctx, role, task, no_web=False, repo=None):
             if entry.get("tool") == "WebFetch" and entry.get("decision") == "allow":
                 fetched.append(entry.get("target", ""))
     ok = proc.returncode == 0 and bool(result) and not result.get("is_error")
+    why = None
     if not ok:
-        tail = (proc.stderr or proc.stdout or "")[-600:]
-        print(f"  session failed (exit {proc.returncode}). Details in {posix(run_dir)}\n{tail}")
+        why = f"the {role} session failed"
+        if result.get("subtype") == "error_max_budget_usd":
+            # Said plainly: otherwise a spend cap reads as a failed step with no cause.
+            why = f"the {role} session was stopped by the --budget spend cap before it finished"
+            spent = result.get("total_cost_usd")
+            spent = f"${spent:.2f} spent" if isinstance(spent, (int, float)) else "spend not reported"
+            print(f"  {why} ({spent} against --budget {ctx.args.budget}). Its work is incomplete. "
+                  f"Rerun the step with a higher --budget. Details in {posix(run_dir)}")
+        else:
+            tail = (proc.stderr or proc.stdout or "")[-600:]
+            print(f"  session failed (exit {proc.returncode}). Details in {posix(run_dir)}\n{tail}")
     else:
         print(f"  session done: {calls} tool calls, {refused} refused by the guard")
     return {
-        "ok": ok, "run_dir": run_dir, "fetched": fetched, "final": result.get("result", ""),
+        "ok": ok, "why": why, "run_dir": run_dir, "fetched": fetched, "final": result.get("result", ""),
         # What goes into the published record. It states what the role could reach and nothing
         # about how the work was carried out; the call counts and logs stay in the private folder.
         "public": {
@@ -568,7 +602,9 @@ def cmd_init(ctx):
         "target": ctx.target, "target_name": a.name or ctx.target, "target_url": a.url or "",
         "marks": marks, "clean_dir": clean_name, "created": now().isoformat(),
         "clean_path": posix(clean) if a.clean_root else None,
-        "dirty_model": a.dirty_model or None, "clean_model": a.clean_model or None,
+        "dirty_provider": getattr(a, "dirty_provider", None) or a.provider or "claude",
+        "clean_provider": getattr(a, "clean_provider", None) or a.provider or "claude",
+        "dirty_model": a.dirty_model or a.model or None, "clean_model": a.clean_model or a.model or None,
         "allow_account_observation": False, "min_overlap_words": 8, "exec_prefix": [],
         "interop_literals": a.interop_literal or [],
     })
@@ -724,7 +760,7 @@ def cmd_terms(ctx):
             "whether you read the full text or a summary of it. Add the pages to survey/sources.csv with "
             "kind 'terms'.")
     res = run_session(ctx, "survey", task)
-    problems = []
+    problems = [res["why"]] if res["why"] else []
     terms = ctx.dirty / "survey" / "terms.md"
     if not terms.is_file():
         problems.append("survey/terms.md was not written")
@@ -795,6 +831,8 @@ def cmd_survey(ctx):
              "it: add new source rows with new ids, and fill the gaps the log lists.")
     res = run_session(ctx, "survey", task, no_web=offline)
     problems, rows = check_sources(ctx)
+    if res["why"]:
+        problems.append(res["why"])
     obs = ctx.dirty / "survey" / "observations.md"
     if not obs.is_file() or len(obs.read_text(encoding="utf-8", errors="replace").split()) < 50:
         problems.append("survey/observations.md is missing or nearly empty")
@@ -870,7 +908,7 @@ def cmd_partition(ctx):
                 "Added, Changed and Removed, each entry a checklist id and one line saying what is different. The "
                 "delta crosses the gate with the spec, so it follows the same rules as the spec.")
     res = run_session(ctx, "partition", task)
-    problems = []
+    problems = [res["why"]] if res["why"] else []
     draft = ctx.dirty / "spec" / "draft-spec.md"
     if not draft.is_file():
         problems.append("spec/draft-spec.md was not written")
@@ -992,10 +1030,12 @@ def cmd_review(ctx):
     if ctx.args.skip_audit and not ctx.args.note:
         die("--skip-audit needs --note: the operator's reason for going without the second reader")
     if ctx.args.lint_only:
-        res = {"ok": True, "public": None}
+        res = {"ok": True, "why": None, "public": None}
     else:
         res = run_session(ctx, "reviewer", task)
     problems = []
+    if res["why"]:
+        problems.append(res["why"])
     reviewed = ctx.dirty / "spec" / "reviewed-spec.md"
     if sha256_file(draft) != draft_hash:
         problems.append("the reviewer changed the draft; it must stay as written")
@@ -1043,7 +1083,7 @@ def cmd_review(ctx):
             elif ares["ok"]:
                 problems.append("the second reader wrote no findings file")
             if not ares["ok"]:
-                problems.append("the second reader's session failed")
+                problems.append(ares["why"])
             failures += [f"second reader: {f}" for f in found]
             second_reader = f"ran: {len(found)} finding(s)"
     stray = strays(ctx.dirty, before, ["spec"])
@@ -1076,6 +1116,8 @@ def cmd_review(ctx):
             print(f"  {rounds} review rounds in a row have not passed. That usually means the readers are arguing "
                   "over something a person should settle. Read spec/lint-report.txt and decide: pass a ruling with "
                   "--note, approve a literal, or go without the second reader with --skip-audit --note.")
+        for line in problems:
+            print(f"  problem: {line}")
         die(f"review did not pass. Rerun: spite review {ctx.target}  (the reviewer is handed the lint report; "
             "add --note \"...\" to pass a decision of the operator's). If you edited "
             "spec/reviewed-spec.md by hand on the dirty side, recheck it with --lint-only.")
@@ -1169,12 +1211,20 @@ def cmd_freeze(ctx):
         lint_path = ctx.dirty / "spec" / "lint-report.txt"
         lines = ["FAILURES"] + [f"a reader given only this spec named the target ({r})" for r in blind["reasons"]]
         lint_path.write_text("\n".join(lines + ["", "WARNINGS", "(none)"]) + "\n", encoding="utf-8", newline="\n")
+        # An approved interop literal that carries the target's name stays in the spec whatever the
+        # reviewer does, so when the reader cites one the operator is told which decision this is.
+        cited = [lit for lit in ctx.literals if lit and any(lit.lower() in r.lower() for r in blind["reasons"])]
         write_record(ctx.dirty, "blind-test", "dirty", ["spec/reviewed-spec.md"], ["spec/lint-report.txt"],
-                     {"identified": True, "top_confidence": blind["top_confidence"]}, "fail",
+                     {"identified": True, "top_confidence": blind["top_confidence"],
+                      "approved_literals_cited": cited}, "fail",
                      session=None)
         commit(ctx.dirty, "blind test: the spec gives the target away")
         for r in blind["reasons"]:
             print(f"  blind reader: {r}")
+        if cited:
+            print(f"  note: the reader's reasons cite the approved interop literal(s) {', '.join(cited)}. An "
+                  "approved literal stays in the spec, so another review will not remove it. If the reasons "
+                  "name nothing else, this is the case --accept-identifiable is for.")
         die("a reader who saw only the spec named the target, so the builders could too. Rerun: "
             f"spite review {ctx.target}  (the reviewer is handed the reasons). If the identifying parts are "
             "needed for interoperability, the operator can freeze anyway with "
@@ -1275,7 +1325,7 @@ def cmd_build(ctx):
                     "Change what the delta requires and leave the rest as it is. The spec and the delta are your "
                     f"only sources. Conformance tests will be run from the repo root with: {test_cmd}")
     res = run_session(ctx, "builder", task)
-    problems = []
+    problems = [res["why"]] if res["why"] else []
     if sha256_file(ctx.clean / "spec" / "frozen-spec.md") != frozen:
         problems.append("the frozen spec changed during the build")
     if not (ctx.clean / "INTERFACE.md").is_file():
@@ -1351,7 +1401,13 @@ def scan(ctx):
                 findings.append({"file": rel, "kind": "source-address", "detail": url})
         for phrase in overlaps(text, corpus, n, exempt, drop)[:10]:
             findings.append({"file": rel, "kind": "copied-text", "detail": phrase[:160]})
-        clean_texts.append((rel, text))
+        # PROVENANCE.md is written by the runner from a fixed template and no role can edit it.
+        # It names the pipeline's own files (the source list, the records), which the survey
+        # log names too, so the identifier check below would flag the runner's own words on
+        # every update, with no role able to clear them. It is still checked for marks, source
+        # addresses and copied text above.
+        if rel != "PROVENANCE.md":
+            clean_texts.append((rel, text))
     # Structure, not just wording: identifiers (routes, field names, flags, config keys) and short
     # quoted wording that exist in the survey material but never crossed the gate. If the clean
     # repo has them anyway, they came from somewhere other than the frozen spec.
@@ -1569,7 +1625,7 @@ def cmd_test(ctx):
         if stray:
             problems.append(f"the tester changed files outside tests/: {stray}")
         if not res["ok"]:
-            problems.append("tester session failed")
+            problems.append(res["why"])
         if not any(p.is_file() for p in tests_dir.rglob("*")):
             problems.append("the tester wrote no tests: " + " ".join(res["final"].split())[:300])
         commit(ctx.clean, "test: black-box conformance tests from the frozen spec")
@@ -1665,7 +1721,7 @@ def cmd_qa(ctx):
                 f"crosses the gate, so it must carry no expressive material and no name or mark of the target. "
                 f"If the question cannot be answered from public material, say that and nothing more.")
         res = run_session(ctx, "reviewer", task)
-        problems = []
+        problems = [res["why"]] if res["why"] else []
         if not da.is_file():
             problems.append("no answer was written")
             failures = []
@@ -1741,7 +1797,7 @@ def cmd_emit(ctx):
         task += (" A README and docs from an earlier attempt are already here. Keep what is sound and make these "
                  "required changes, each with fresh wording of your own. Do not ask why: " + " ; ".join(todo))
     res = run_session(ctx, "emit", task)
-    problems = []
+    problems = [res["why"]] if res["why"] else []
     stray = strays(ctx.clean, before, ["docs"], ["README.md"])
     if stray:
         problems.append(f"the emit session changed files outside README.md and docs/: {stray}")
@@ -1752,7 +1808,10 @@ def cmd_emit(ctx):
     if summary["findings"]:
         problems.append("the provenance scan found dirty material")
 
+    # Everything the emit session may write is recorded, docs/ included, so no released file
+    # is left without a record or with a hash from an earlier step.
     outputs = ["README.md", "LICENSE", "PROVENANCE.md"]
+    outputs += [posix(p.relative_to(ctx.clean)) for p in walk_files(ctx.clean / "docs")]
     if not problems and res["ok"]:
         shutil.copyfile(ASSETS / "licenses" / LICENSES[a.license], ctx.clean / "LICENSE")
         prov = ctx.clean / "provenance"
@@ -2257,7 +2316,7 @@ def cmd_scout(ctx):
         else:
             problems.append(f"{out_csv} was not written")
         if not res["ok"]:
-            problems.append(f"the scout session for batch {n} failed")
+            problems.append(f"batch {n}: {res['why']}")
         rows += got
         print(f"  batch {n}: {len(got)} of {len(batch)} candidates assessed")
 
@@ -2351,15 +2410,16 @@ def cmd_config(ctx):
             die("signing was set, but a test commit did not carry a good signature. The key may need a "
                 "passphrase; the runner cannot answer a prompt. Turn it off with: "
                 f"spite config {ctx.target} --sign-with off")
-    if a.dirty_model is not None or a.clean_model is not None:
+    selections = {k: getattr(a, k) or None for k in ("dirty_provider", "clean_provider", "dirty_model", "clean_model")
+                  if getattr(a, k) is not None}
+    if selections:
         dcfg = load_json(ctx.dirty / "spite.json")
-        if a.dirty_model is not None:
-            dcfg["dirty_model"] = a.dirty_model or None
-        if a.clean_model is not None:
-            dcfg["clean_model"] = a.clean_model or None
+        dcfg.update(selections)
         save_json(ctx.dirty / "spite.json", dcfg)
-        commit(ctx.dirty, "config: models per side")
+        commit(ctx.dirty, "config: providers and models per side")
         ctx._cfg = None
+    print(f"providers:      dirty side {ctx.cfg.get('dirty_provider', 'claude')}, "
+          f"clean side {ctx.cfg.get('clean_provider', 'claude')}")
     cfg = load_json(ctx.clean / "spite.json")
     sb = cfg.get("sandbox") or {"kind": "none"}
     print(f"tests run with: {' '.join(cfg['test_cmd'])}")
@@ -2391,19 +2451,26 @@ def cmd_doctor(args):
     v = sys.version_info
     row("Python 3.9 or later", v >= (3, 9), f"{v.major}.{v.minor}.{v.micro}", "install a newer Python")
 
-    exe = shutil.which("claude")
-    if not exe:
-        row("Claude Code on the PATH", False, "the `claude` command was not found",
-            "install Claude Code; the runner starts each role as a `claude` session")
+    if args.provider and args.provider != "claude":
+        try:
+            spite_api.endpoint(args.provider, args.model)
+            row(args.provider, True, "configured (connectivity and tool support untested)")
+        except ValueError as exc:
+            row(args.provider, False, "configuration incomplete", str(exc))
     else:
-        out = subprocess.run(claude_cmd() + ["--version"], capture_output=True, text=True,
-                             encoding="utf-8", errors="replace").stdout
-        m = re.search(r"(\d+)\.(\d+)\.(\d+)", out or "")
-        found = tuple(int(x) for x in m.groups()) if m else None
-        need = ".".join(str(x) for x in MIN_CLAUDE)
-        row(f"Claude Code {need} or later", bool(found and found >= MIN_CLAUDE),
-            ".".join(str(x) for x in found) if found else "version not readable",
-            "update Claude Code; older versions lack the restricted sessions the wall depends on")
+        exe = shutil.which("claude")
+        if not exe:
+            row("Claude Code on the PATH", False, "the `claude` command was not found",
+                "install Claude Code; the runner starts each role as a `claude` session")
+        else:
+            out = subprocess.run(claude_cmd() + ["--version"], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace").stdout
+            m = re.search(r"(\d+)\.(\d+)\.(\d+)", out or "")
+            found = tuple(int(x) for x in m.groups()) if m else None
+            need = ".".join(str(x) for x in MIN_CLAUDE)
+            row(f"Claude Code {need} or later", bool(found and found >= MIN_CLAUDE),
+                ".".join(str(x) for x in found) if found else "version not readable",
+                "update Claude Code; older versions lack the restricted sessions the wall depends on")
 
     if not shutil.which("git"):
         row("git", False, "not found", "install git; every step is committed")
@@ -2438,7 +2505,7 @@ def cmd_doctor(args):
         if not ok:
             print(f"{'':8}{'':{width}}  -> {fix}")
             needed_ok = needed_ok and optional
-    print(f"\nthis skill is reached as: {slash_command()}")
+    print(f"\nCodex: $spite     Claude Code: {slash_command()}")
     print("ready" if needed_ok else "not ready: fix the items marked MISSING, then run this again")
     sys.exit(0 if needed_ok else 1)
 
@@ -2483,9 +2550,7 @@ def cmd_package(args):
     print(f"packaged {count} files: {target}")
     if dropped:
         print(f"left out of the packaged SKILL.md (not accepted by upload forms): {', '.join(dropped)}")
-    print("This skill drives Claude Code on your own machine: it starts sessions with the `claude` command and\n"
-          "uses git and a container runtime. Uploaded to the Claude apps it can explain itself, but the pipeline\n"
-          "only runs where those are available.")
+    print("The pipeline requires a local runner, a configured provider, git and a test sandbox.")
 
 
 HINT_MARK = "spite_hint.py"
@@ -2595,6 +2660,11 @@ def cmd_status(ctx):
 def cmd_demo(ctx):
     """Set up the made-up demo target so the whole pipeline can be exercised safely."""
     a = ctx.args
+    if "tally" in ctx.target or ctx.target in "tally":
+        # The demo's clean repo is codenamed "tally" and its release is named Tallymark. The slug
+        # names the made-up target on the research side, so it must not overlap either.
+        die(f"the demo keeps 'tally' for the clean repo and the release name, so the slug '{ctx.target}' "
+            f"cannot be used for the target. Use: spite demo demo")
     a.name, a.url, a.codename, a.test_cmd = "Pebblecount", "https://pebblecount.example", a.codename or "tally", None
     a.clean_root = a.dirty_model = a.clean_model = None
     a.mark = ["pebblecount.example", "Streaks that stick", "pebble", "Skip Stone"]
@@ -2624,8 +2694,10 @@ def cmd_demo(ctx):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="spite", description="SPITE clean-room pipeline runner")
     ap.add_argument("--root", help="folder that holds the two repos (default: $SPITE_ROOT or the current folder)")
-    ap.add_argument("--model", help="model for the sessions this command launches")
-    ap.add_argument("--budget", type=float, help="spend cap in USD for each session")
+    ap.add_argument("--provider", choices=spite_api.PROVIDERS, default=os.getenv("SPITE_PROVIDER"),
+                     help="session override or initial workspace default (default: SPITE_PROVIDER or claude)")
+    ap.add_argument("--model", default=os.getenv("SPITE_MODEL"), help="model for the sessions this command launches")
+    ap.add_argument("--budget", type=float, help="Claude Code only: spend cap in USD for each session")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds before a session is stopped")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -2644,6 +2716,8 @@ def main(argv=None):
                    help="a functional identifier (format tag, header name) allowed to cross although it contains a mark (repeatable)")
     p.add_argument("--test-cmd", help="command that runs the conformance tests from the clean repo root")
     p.add_argument("--clean-root", help="put the clean repo under a different folder from the dirty one")
+    p.add_argument("--dirty-provider", choices=spite_api.PROVIDERS)
+    p.add_argument("--clean-provider", choices=spite_api.PROVIDERS)
     p.add_argument("--dirty-model", help="model for the dirty side's sessions")
     p.add_argument("--clean-model", help="model for the clean side's sessions (use a different one from the dirty side)")
 
@@ -2700,6 +2774,8 @@ def main(argv=None):
     p.add_argument("--image", help="container image for the docker sandbox")
     p.add_argument("--test-cmd", help="command that runs the conformance tests from the clean repo root")
     p.add_argument("--setup-cmd", help="command that installs dependencies (run with network, before the tests)")
+    p.add_argument("--dirty-provider", choices=spite_api.PROVIDERS)
+    p.add_argument("--clean-provider", choices=spite_api.PROVIDERS)
     p.add_argument("--dirty-model", help="model for the dirty side's sessions")
     p.add_argument("--clean-model", help="model for the clean side's sessions")
     p.add_argument("--sign-with", metavar="SSH_PUBLIC_KEY",
@@ -2741,6 +2817,8 @@ def main(argv=None):
     v.set_defaults(fn=cmd_verify, standalone=True)
 
     args = ap.parse_args(argv)
+    if args.provider and args.provider not in spite_api.PROVIDERS:
+        ap.error("invalid SPITE_PROVIDER")
     if getattr(args, "standalone", False):
         args.fn(args)
         return

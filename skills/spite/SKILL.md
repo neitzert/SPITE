@@ -1,7 +1,6 @@
 ---
 name: spite
 description: Run SPITE (Survey, Partition, Isolate, Test, Emit), a clean-room pipeline that takes one software product from public research to an independent open-source release with a published provenance trail. Use this whenever the user wants to clean-room, clone, reimplement or build an open-source alternative to an existing product or SaaS; asks how to do clean-room reverse engineering with agents; mentions SPITE, a dirty and clean repo, a frozen spec, a spec gate or a provenance scan; or wants to check whether a repo is contaminated by the product it was modelled on. Also use it to run any single step (survey, spec, review, freeze, build, conformance tests, release), to sift a list of candidate products, to update a released clone, to try the pipeline on the built-in demo target, or when the user asks what SPITE is or how to use it.
-argument-hint: "[help | demo | scout <list> | <what you want to do>]"
 ---
 
 # SPITE: Survey, Partition, Isolate, Test, Emit
@@ -14,13 +13,19 @@ There are two repos per target and one gate between them:
 - **Clean repo** `spite-<codename>`: the code, the conformance tests, the licence and the provenance bundle.
 - **The gate**: only the frozen, hashed spec crosses, plus reviewed written answers to the builders' questions. The runner carries them. Nothing else moves, in either direction.
 
+## Choose the session provider
+
+In Codex, invoke this skill with `$spite` and use `$spite help` for help. Only offer the hint hooks in Claude Code. The host coordinates the pipeline. Always use the runner for role work, including in Codex.
+
+Keep existing workspace choices. For a new setup, use the user's chosen provider. If unclear, establish where role inputs may be sent before starting sessions. Read [provider setup](references/providers.md) for OpenAI, Ollama or another Chat Completions server. Pass the selected provider and model to doctor, demo or init. API roles require saved research, human terms review and a tool-capable model. Live research and scout require Claude Code. Never silently switch providers.
+
 ## How to open
 
 The user may never have seen this before, and nothing on their screen explains it. Before you run anything, make sure they know where they are. How you open depends on what they asked:
 
 - **They asked for help, asked what SPITE is, or invoked the skill with no task.** Read `HELP.md` (beside this file) and give them its substance in your own words, briefly: what SPITE does in two sentences, the things they can ask for, and what the first time looks like. Then ask what they want to do, and suggest the demo if they have not run it. Do not paste the whole file; offer the rest (`spite help` prints it).
-- **First time on this machine.** Run `spite doctor` before anything else. It checks for Python, a recent enough Claude Code, git with a name and email, and a container runtime, and says how to fix what is missing. Tell the user what it found in plain words.
-- **They asked for the demo.** Say in a few lines what is about to happen: a made-up product, the stages it will go through, roughly 20 minutes and a few dollars of model usage, that Docker must be running for the test step, and that you will stop once to show them the spec before it is frozen. Then start.
+- **First time on this machine.** Run `spite doctor` before anything else. It checks for Python, the selected provider configuration, git with a name and email, and a container runtime, and says how to fix what is missing. Tell the user what it found in plain words.
+- **They asked for the demo.** Say in a few lines what is about to happen: a made-up product, the stages it will go through, roughly 20 minutes and from a few dollars to around twenty of model usage depending on the model, that Docker must be running for the test step, and that you will stop once to show them the spec before it is frozen. Then start.
 - **They named a product or a step.** Run `spite status <target>` first. If a workspace exists, tell them where it stands and what the next step is before doing it. If none exists, tell them in a few lines what the process will ask of them (the list under "Before anything runs against a real product"), then begin with the first question, not with all of them at once.
 - **They have a list and no target.** Explain the scout in two sentences, including that it costs per candidate, and agree a limit.
 
@@ -58,7 +63,7 @@ Ask the user which target to work on. Do not pick one for them and do not start 
 
 ## Commands
 
-The runner is `${CLAUDE_SKILL_DIR}/scripts/spite.py` (Python 3, standard library only; `spite` and `spite.cmd` wrappers sit beside it). Run it from the folder that should hold the two repos, or pass `--root`.
+Resolve `scripts/spite.py` relative to this SKILL.md and invoke it with `python -I` (Python 3, standard library only; `spite` and `spite.cmd` wrappers sit beside it). Run it from the folder that should hold the two repos, or pass `--root`.
 
 | Step | Command | What it does |
 |---|---|---|
@@ -81,7 +86,7 @@ The runner is `${CLAUDE_SKILL_DIR}/scripts/spite.py` (Python 3, standard library
 | Destinations | `spite remote <target> [--clean <url>] [--dirty <url> \| --dirty-on-branch]` | Show or set where the two repos are checked in. Never pushes |
 | Back up | `spite backup <target>` | Push the research to the private place the user chose. The only command that pushes, and only the dirty side |
 
-Options that go before the step name: `--model <name>` picks the model for the sessions, `--budget <usd>` caps each session's spend, `--timeout <seconds>` stops a stuck session. Sessions take minutes; run long steps in the background and tell the user what is running.
+Options that go before the step name: `--model <name>` picks the model for the sessions, `--budget <usd>` caps spending per Claude Code session, `--timeout <seconds>` stops a stuck session. Sessions take minutes; run long steps in the background and tell the user what is running.
 
 Settings to offer right after `init`:
 
@@ -163,9 +168,9 @@ Earlier frozen specs are kept by their hash and travel in the bundle, so the rec
 
 ## Trying it out
 
-`spite demo <slug>` sets up a made-up product so the whole pipeline can be exercised without touching a real one. It prints the remaining commands. Use it the first time, and after changing the role files. `assets/demo-target-v2/` is the same made-up product one release later, for trying `spite update`: after the demo's emit, run `spite update <slug>` and survey that folder.
+`spite demo demo` sets up a made-up product so the whole pipeline can be exercised without touching a real one. The last word is the slug for the made-up target; `demo` is the one to use, and any slug works except one that overlaps `tally`, which the demo keeps for the clean repo's codename and the release name. It prints the remaining commands. Use it the first time, and after changing the role files. `assets/demo-target-v2/` is the same made-up product one release later, for trying `spite update`: after the demo's emit, run `spite update <slug>` and survey that folder.
 
-Two self-tests need no sessions and cost nothing: `python -I scripts/selftest_guard.py scripts/spite_guard.py` and `python -I scripts/selftest_runner.py`. Run both after changing the runner or the guard.
+Three self-tests need no sessions and cost nothing: `python -I scripts/selftest_guard.py scripts/spite_guard.py`, `python -I scripts/selftest_runner.py` and `python -I scripts/selftest_api.py`. Run all three after changing the runner or the guard.
 
 ## What SPITE does not give you
 
@@ -183,4 +188,4 @@ Be straight with the user about these; details are in `references/isolation.md`.
 - `references/process.md`: the SPITE process in full, the target gate, and how to tell function from expression. Read it when a judgement call comes up in survey, partition or review.
 - `references/isolation.md`: how the wall is enforced, what was verified, the known limits and how to harden it. Read it before promising the user anything about isolation.
 - `references/records.md`: the layout of both repos and the record format. Read it when inspecting or publishing the record chain.
-- `agents/`: the six role definitions. `spite init` installs them in each repo's `.claude/agents/`, and the runner feeds them to the sessions it launches.
+- `agents/`: the role definitions. `spite init` installs them in each repo's `.claude/agents/`, and the runner feeds them to the sessions it launches.

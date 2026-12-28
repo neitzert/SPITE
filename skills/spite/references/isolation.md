@@ -4,7 +4,9 @@ Read this before telling anyone what SPITE guarantees.
 
 ## Mechanism
 
-Every role runs as its own headless session, started by the runner, in the repo for its side. Four layers apply to each session.
+Every role runs as its own headless session, started by the runner, in the repo for its side. For API providers the runner launches a separate Python worker. It sends a new conversation and a restricted list of file functions. The worker calls the same guard and audit routine directly before file access. It offers no shell or web functions. See [provider setup](providers.md) for data handling and limits. Interactive Codex sessions have no SPITE guard, so keep the coordinating session out of the clean repo.
+
+Claude Code sessions use the following controls.
 
 1. **Restricted session.** The session starts with `--restricted --strict-mcp-config` and an explicit `--tools` list. That removes shell and code-running tools, removes web tools unless the role is the surveyor, ignores the user's, the project's and the local settings files, loads no MCP servers, and confines the file tools to the working folder.
 2. **The guard hook** (`scripts/spite_guard.py`), passed in through `--settings` as a PreToolUse hook. It is default-deny: a tool the role's policy does not list is refused, so shell tools, web tools, MCP tools and sub-sessions are closed without having to be enumerated. For file tools it resolves the real path and allows it only inside the role's own folders. If the guard errors, it refuses.
@@ -28,7 +30,7 @@ Each session also gets a scrubbed environment: auto memory off, hosted connector
 | tester | clean | no | no | `spec/`, `tests/`, `qa/answers/`, `reports/`, `INTERFACE.md`, `README.md` | `tests/` |
 | emit | clean | no | no | the clean repo | `README.md`, `docs/` |
 
-No role can read or write `.git`, `.claude`, `.spite` or `records/`.
+No role can read or write `.git`, `.claude`, `.codex`, `.agents`, `.spite` or `records/`.
 
 ### Crossing the gate
 

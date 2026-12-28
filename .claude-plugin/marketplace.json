@@ -1,6 +1,6 @@
 {
   "name": "spite",
-  "description": "SPITE: a clean-room build pipeline for Claude Code.",
+  "description": "SPITE: a clean-room build pipeline for Claude Code and Codex with configurable model providers.",
   "owner": {"name": "neitzert", "url": "https://github.com/neitzert"},
   "plugins": [
     {

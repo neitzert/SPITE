@@ -168,6 +168,29 @@ try:
     (clean / "notes.md").write_text("Use --count to set the number.\n", encoding="utf-8")
     check("identifiers that crossed in the frozen spec are not findings", scan_kinds() == [])
     (clean / "notes.md").unlink()
+    # The runner's own provenance file names the pipeline's files, as the survey log does.
+    (clean / "PROVENANCE.md").write_text("Sources are in `widget_secret_mode`.\n", encoding="utf-8")
+    check("the runner's provenance file is not checked for survey identifiers", scan_kinds() == [])
+    (clean / "PROVENANCE.md").write_text("Inspired by Widgetly.\n", encoding="utf-8")
+    check("planted: the target's name in the provenance file is still found", "mark" in scan_kinds())
+    (clean / "PROVENANCE.md").unlink()
+
+    # ---- a session stopped by the spend cap says so
+    real_run, real_cmd, real_budget = spite.subprocess.run, spite.claude_cmd, ctx.args.budget
+
+    def capped(cmd, *a, **kw):
+        if cmd and cmd[0] == "claude-stand-in":
+            line = json.dumps({"type": "result", "subtype": "error_max_budget_usd", "is_error": True,
+                               "total_cost_usd": 1.75, "result": ""})
+            return subprocess.CompletedProcess(cmd, 1, stdout=line + "\n", stderr="")
+        return real_run(cmd, *a, **kw)
+    spite.subprocess.run, spite.claude_cmd, ctx.args.budget = capped, (lambda: ["claude-stand-in"]), 1.5
+    try:
+        res = spite.run_session(ctx, "reviewer", "selftest")
+    finally:
+        spite.subprocess.run, spite.claude_cmd, ctx.args.budget = real_run, real_cmd, real_budget
+    check("planted: a session stopped by the spend cap is reported as that, not as a plain failure",
+          not res["ok"] and "--budget" in (res["why"] or ""))
 
     # ---- record chain
     prov = root / "published"
@@ -242,6 +265,31 @@ try:
         check("turning the reminder off restores the settings", "hooks" not in data and not hook.exists())
     finally:
         os.chdir(here)
+
+    # ---- the demo refuses a slug that collides with its own codename, and says which to use
+    failed, out = run(R + ["demo", "tally"])
+    check("planted: the demo refuses the slug it keeps for the clean repo and names one that works",
+          failed and "spite demo demo" in out)
+
+    # ---- when the blind reader's giveaway is an approved literal, the refusal says so
+    dcfg_path = dirty / "spite.json"
+    dcfg = json.loads(dcfg_path.read_text(encoding="utf-8"))
+    dcfg["interop_literals"] = ["widgetly-export"]
+    dcfg_path.write_text(json.dumps(dcfg, indent=2) + "\n", encoding="utf-8")
+    git(dirty, "add", "-A"); git(dirty, "commit", "-q", "-m", "literal")
+    real_blind = spite.blind_identification
+    spite.blind_identification = lambda c, t: {
+        "ran": True, "identified": True, "guesses": 1, "top_confidence": 15,
+        "reasons": ["15% sure: the only identifying token is `widgetly-export`"]}
+    try:
+        failed, out = run(R + ["freeze", "widget"])
+    finally:
+        spite.blind_identification = real_blind
+    check("planted: a blind reader that cites an approved literal is reported as that case",
+          failed and "approved interop literal" in out and "widgetly-export" in out)
+    rec = spite.latest_record(dirty, "blind-test")
+    check("the blind-test record names the approved literal the reader cited",
+          rec["checks"].get("approved_literals_cited") == ["widgetly-export"])
 
     # ---- blind test cannot be retried until it passes
     spite.write_record(dirty, "blind-test", "dirty", [], [], {"identified": True}, "fail")

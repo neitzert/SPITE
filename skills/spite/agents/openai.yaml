@@ -1,0 +1,4 @@
+interface:
+  display_name: "SPITE"
+  short_description: "Run a clean-room build with provenance checks"
+  default_prompt: "Use $spite to guide me through a clean-room build."

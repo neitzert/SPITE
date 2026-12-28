@@ -18,7 +18,7 @@ Type `/spite` followed by what you want, in your own words. If you installed SPI
 | Check a release's records | `/spite verify the provenance folder in this repo` |
 | Read this again | `/spite help` |
 
-If this is your first time, run `spite doctor` to check that your machine has what is needed, then run the demo. It uses a made-up product, takes about 20 minutes, and costs a few dollars in model usage.
+If this is your first time, run `spite doctor` to check that your machine has what is needed, then run the demo. It uses a made-up product, takes about 20 minutes, and costs from a few dollars to around twenty in model usage, depending on the model.
 
 ## What happens, in order
 
@@ -53,7 +53,7 @@ Along the way you are asked to read the specification before it is frozen, and t
 
 ## What it costs
 
-Each step runs one or more model sessions. On the made-up demo, a first release took about 17 sessions and under three dollars, and an update about half that. A real product has more pages and more code, so expect more. You can cap each session's spend, and you can choose the model for each side.
+Each step runs one or more model sessions. On the made-up demo, a first release has taken 17 to 20 sessions and an update about the same. What that costs depends mostly on the model: first releases of the demo have cost from under three dollars to about seventeen, the higher figure with most sessions on a larger model, and an update run entirely on a smaller model cost about five. A real product has more pages and more code, so expect more. With Claude Code you can cap each session's spend, and you can choose the model for each side.
 
 ## What it does not give you
 
@@ -77,7 +77,7 @@ For a product called `acme`, in the folder you run it from:
 
 `spite package` writes the whole skill as one file, `spite.skill`, which is what an upload form or another person needs. A single `.md` file is not the skill: the scripts and role files have to travel with it.
 
-SPITE drives Claude Code on your own machine. It starts sessions with the `claude` command and uses git and a container runtime. Uploaded to the Claude apps it can explain itself, but the pipeline only runs where those are available.
+Use `$spite` in Codex or `/spite` in Claude Code. The local runner uses git, a container runtime and your chosen provider. Claude Code is the default. For OpenAI, Ollama or another Chat Completions server, see references/providers.md and run `spite --provider PROVIDER --model MODEL doctor`. API roles use saved pages and require function calling. Uploaded to the Claude apps it can explain itself, but the pipeline only runs where those are available.
 
 ## Commands, if you prefer to drive it yourself
 

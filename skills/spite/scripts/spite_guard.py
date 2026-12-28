@@ -191,6 +191,19 @@ def main():
         base = os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(policy_path))))
         root = os.path.join(base, root)
 
+    allowed, reason = authorize(policy, root, call)
+    if allowed:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": f"SPITE guard: {reason}",
+        }}))
+        return 0
+    sys.stderr.write(f"SPITE guard refused this call: {reason}\n")
+    return 2
+
+
+def authorize(policy, root, call):
     allowed, reason, target = decide(policy, root, call)
 
     log = policy.get("log")
@@ -208,15 +221,7 @@ def main():
                 "target": target,
             }) + "\n")
 
-    if allowed:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "allow",
-            "permissionDecisionReason": f"SPITE guard: {reason}",
-        }}))
-        return 0
-    sys.stderr.write(f"SPITE guard refused this call: {reason}\n")
-    return 2
+    return allowed, reason
 
 
 if __name__ == "__main__":
