@@ -1,4 +1,4 @@
-# SPITE 0.2.1
+# SPITE 0.3.0
 
 **Survey · Partition · Isolate · Test · Emit**
 
@@ -39,7 +39,7 @@ A repository on your machine, ready for you to publish, containing:
 
 **In Codex.** Copy `skills/spite` to `~/.agents/skills/spite`, start a new session and type `$spite help`. Codex coordinates the steps. Select a role provider separately.
 
-**From the terminal or a skill host.** Use Claude Code (the default), OpenAI, local Ollama or another OpenAI-compatible Chat Completions server. See [provider setup and demo commands](skills/spite/references/providers.md) for credentials, per-side settings and limitations. API roles use saved pages. Live research and scout require Claude Code.
+**From the terminal or a skill host.** Run `spite providers` for the available routes. Choose Claude Code (the default), OpenAI Chat or Responses, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, llama.cpp, vLLM, a compatible server or an experimental Codex CLI container. Only the chosen provider needs configuration. See [provider setup and demo commands](skills/spite/references/providers.md) for credentials, per-side settings and limitations. API roles use saved pages. Live research and scout require Claude Code.
 
 **As a plugin.** In Claude Code:
 
@@ -56,7 +56,15 @@ The command is then `/spite:spite`.
 
 **In the Claude apps.** Run `python skills/spite/scripts/spite.py package` and upload the `spite.skill` file it writes. There SPITE can explain itself, but it cannot run: the pipeline needs a configured provider and uses git and a container runtime on your own machine.
 
+### Troubleshooting failed runs
+
+Run `spite diagnose TARGET` for the latest test failure category. Add `--model-review` for an independent read-only assessment. The diagnosis role inherits the tester's model unless explicitly configured. It can inspect tests, their report, the interface guide and frozen specification. Its answer must cite an actual requirement and report line. An assessment is advisory and cannot grant a pass. Review the evidence before requesting a fix.
+
+Builders and testers work in separate temporary copies. Failed model sessions discard their edits. A completed tester session can still produce failing tests. Test discovery that reports zero unittest cases and failing dependency setup now block release.
+
 ### Upgrading from 0.2.0
+
+Preview reusable JSON settings with `spite config TARGET --profile routes.json --preview`. Test a model on temporary files with `spite --provider ollama-native --model MODEL doctor --exercise`.
 
 Run `spite config TARGET --effective` to see where each role sends its inputs. To change only the auditor, run `spite config TARGET --role auditor --provider ollama --model MODEL`. Restore the side default with `spite config TARGET --role auditor --reset-role`. For local Ollama sessions, use `spite config TARGET --local-only` after selecting installed models for all roles.
 
@@ -140,13 +148,19 @@ Three self-tests need no model sessions and cost nothing. Set `SPITE_TEST_DOCKER
 python -I skills/spite/scripts/selftest_guard.py skills/spite/scripts/spite_guard.py
 python -I skills/spite/scripts/selftest_runner.py
 python -I skills/spite/scripts/selftest_api.py
+python -I skills/spite/scripts/selftest_providers.py
 ```
 
 `claude plugin validate .` checks the plugin and marketplace files.
 
 ### Live benchmarks
 
-Review allows one automatic correction per invocation. For copied text, marks and source URLs, SPITE sends the affected lines to the reviewer with file tools disabled. The runner validates the replacements and checks the full spec and any update delta before a fresh audit. Broader issues use a full review. Open decisions and failed sessions stop the run. Each extra model session has its own limits and may incur charges. Use `spite review TARGET --corrections 0` for a single round.
+Use `--stop-after partition` to pause after drafting. To continue, replace `--out FOLDER` with `--resume RUN_DIRECTORY` and repeat the original model, provider, case and ordered role assignments. Use only a trusted benchmark directory. Resuming retries the first incomplete stage. It never restores a model's conversation. The local report preserves earlier attempts, timings and per-session usage. Missing token counts appear as null. Keep reports private.
+
+
+For small first releases, use `spite review TARGET --direct-review` or add `--direct-review` to benchmark.py. The runner reads the evidence through the guard, asks for a complete specification and private notes, then runs the crossing checks and a separate audit. Both roles need API workers. Each evidence bundle is limited to 32,000 JSON characters. Use ordinary review for larger inputs or updates.
+
+Review allows one automatic correction by default. Pass `--corrections 2` to review or benchmark.py to allow a second tool-free edit only when the first localized edit reduced the finding count and all remaining issues can be localized. For copied text, marks and source URLs, SPITE sends the affected lines to the reviewer with file tools disabled. The runner validates the replacements and checks the full spec and any update delta before a fresh audit. Broader issues use a full review. Open decisions and failed sessions stop the run. Each extra model session has its own limits and may incur charges. Use `spite review TARGET --corrections 0` for a single round.
 
 The `review_rounds` section of each benchmark report records the number of targeted passages, remaining failures, session problems and audit result for each attempt. A zero passage count indicates a full review.
 
@@ -159,7 +173,7 @@ python -I skills/spite/scripts/benchmark.py --out work/bench --case habits --mod
 
 Each invocation creates a new private workspace and runs until a gate fails or the local release passes provenance verification. The `words` case uses a short word-count manual. The `habits` case uses the bundled habit tracker. The runner skips registry name checks and never publishes. Compare the last passing stage and elapsed seconds in each `benchmark.json`. A pass covers the pipeline and model-generated tests. It does not independently establish product correctness.
 
-The default is local-only Ollama. To use a configured alternative, explicitly pass `--provider compatible`, `--provider openai` or `--provider claude`. These choices may send inputs externally and incur charges. The benchmark ignores global model and provider environment overrides. Repeat `--role ROLE MODEL` for different roles. The default limits are 600 seconds per session and 24 requests per API session. Adjust with `--timeout` and `--max-requests`. See [provider setup](skills/spite/references/providers.md).
+The default is local-only Ollama. To use a configured alternative, explicitly pass `--provider NAME` from the provider list. These choices may send inputs externally and incur charges. The benchmark ignores global model and provider environment overrides. Repeat `--role ROLE MODEL` for different roles. The default limits are 600 seconds per session and 24 requests per API session. Adjust with `--timeout` and `--max-requests`. See [provider setup](skills/spite/references/providers.md).
 
 ## Licence
 
