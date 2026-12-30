@@ -83,6 +83,16 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(follow["contents"][-2]["parts"], calls)
         self.assertEqual([x["functionResponse"]["name"] for x in follow["contents"][-1]["parts"]], ["Read", "Write"])
 
+    def test_native_sampling(self):
+        self.policy["temperature"] = 0.0
+        calls = [dict(function=dict(name=name, arguments=args)) for name, args in self.calls]
+        _, first, final = self.exercise("ollama-native",
+            dict(done=True, message=dict(role="assistant", content="", tool_calls=calls)),
+            dict(done=True, message=dict(role="assistant", content="complete")))
+        for turn in (first, final):
+            self.assertEqual(turn["options"]["temperature"], 0.0)
+            self.assertEqual(turn["options"]["num_predict"], 1024)
+
     def test_ollama_round_trip(self):
         calls = [dict(function=dict(name=name, arguments=args)) for name, args in self.calls]
         req, start, follow = self.exercise("ollama-native",
@@ -90,6 +100,7 @@ class ProtocolTests(unittest.TestCase):
             dict(done=True, message=dict(role="assistant", content="complete"), prompt_eval_count=20, eval_count=5))
         self.assertEqual(req.full_url, "http://127.0.0.1:11434/api/chat")
         self.assertFalse(start["stream"])
+        self.assertNotIn("temperature", start["options"])
         self.assertEqual(start["options"]["num_predict"], 1024)
         self.assertEqual(follow["messages"][-1]["tool_name"], "Write")
         self.assertEqual([json.loads(line)["prompt_tokens"] for line in

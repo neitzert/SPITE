@@ -1,4 +1,6 @@
-# SPITE 0.3.0
+# SPITE 0.4.0 development preview
+
+[Assisted runs and local optimization](skills/spite/references/assisted.md) covers planning, checkpoints, local performance calibration and qualification. Use `spite run TARGET --plan` to inspect routing before starting. Use `spite changes TARGET --from-dir PAGES` to compare saved inputs and `spite dashboard TARGET --out summary.html` to inspect completed stages offline. The development branch is undergoing live qualification.
 
 **Survey · Partition · Isolate · Test · Emit**
 
@@ -36,6 +38,8 @@ A repository on your machine, ready for you to publish, containing:
 - `PROVENANCE.md` and a `provenance/` folder: the list of sources with dates, the frozen specification and its hash, a hash-chained record of every step on both sides, and `verify.py`, which anyone can run to confirm the records are complete and unaltered
 
 ## Install
+
+For this preview, run `git clone --branch v0.4.0-dev.9 --depth 1 https://github.com/neitzert/SPITE.git` and enter the SPITE directory. The default branch and the marketplace command below install [stable 0.3.0](https://github.com/neitzert/SPITE/releases/tag/v0.3.0). Use a separate test workspace for the preview. Unattended qualification remains open for both synthetic cases.
 
 **In Codex.** Copy `skills/spite` to `~/.agents/skills/spite`, start a new session and type `$spite help`. Codex coordinates the steps. Select a role provider separately.
 
@@ -149,6 +153,8 @@ python -I skills/spite/scripts/selftest_guard.py skills/spite/scripts/spite_guar
 python -I skills/spite/scripts/selftest_runner.py
 python -I skills/spite/scripts/selftest_api.py
 python -I skills/spite/scripts/selftest_providers.py
+python -I skills/spite/scripts/selftest_run.py
+python -I skills/spite/scripts/selftest_roadmap.py
 ```
 
 `claude plugin validate .` checks the plugin and marketplace files.

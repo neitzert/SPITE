@@ -38,7 +38,8 @@ def stages(root, args):
         pages = RUNNER.parent.parent / "assets" / "demo-target"
         yield ["demo", target, *local]
         note = ("Rewrite all source wording. Preserve the CLI behavior, exit codes, rolling seven-day "
-                "gap rule and exact approved v2 interchange contract. Keep every checklist ID.")
+                "gap rule and exact approved v2 interchange contract. Replace the jar metaphor, jar.json "
+                "and --jar with neutral storage terminology chosen by the builder. Keep every checklist ID.")
     else:
         pages = root / "pages"
         if not args.resume:
@@ -111,14 +112,26 @@ def main():
     parser.add_argument("--stop-after", choices=("survey", "partition", "review", "freeze", "build", "test", "emit"))
     parser.add_argument("--provider", choices=("claude", *providers.CATALOG), default="ollama",
                         help="Ollama stays local. Other providers may send data externally and incur costs.")
+    parser.add_argument("--tuning", type=Path, help="native Ollama calibration file")
     parser.add_argument("--model", required=True, help="model for all roles without an override")
     parser.add_argument("--role", nargs=2, action="append", default=[], metavar=("ROLE", "MODEL"))
     parser.add_argument("--case", choices=["words", "habits"], default="words")
+    parser.add_argument("--build-max-tokens", type=int, help="response limit for build and test sessions")
+    parser.add_argument("--max-tokens", type=int, help="response limit for API models")
+    parser.add_argument("--temperature", type=float)
+    parser.add_argument("--interface-retries", type=int, choices=(0, 1), default=0)
+    parser.add_argument("--emit-retries", type=int, choices=range(3), default=0)
     parser.add_argument("--direct-review", action="store_true")
     parser.add_argument("--corrections", type=int, choices=(0, 1, 2), default=1)
     parser.add_argument("--max-requests", type=int, default=24)
     parser.add_argument("--timeout", type=int, default=600, help="seconds per model session")
     args = parser.parse_args()
+    if args.build_max_tokens is not None and args.build_max_tokens < 1:
+        parser.error("--build-max-tokens must be positive")
+    if args.max_tokens is not None and args.max_tokens < 1:
+        parser.error("--max-tokens must be positive")
+    if args.temperature is not None and (args.provider != "ollama-native" or not 0 <= args.temperature <= 2):
+        parser.error("--temperature requires ollama-native and a value between 0 and 2")
     if min(args.max_requests, args.timeout) < 1:
         parser.error("limits must be positive")
     if len(dict(args.role)) != len(args.role):
@@ -140,14 +153,29 @@ def main():
             route = providers.CATALOG[args.provider].address(args.model)
         except ValueError as exc:
             parser.error(str(exc))
-        if args.provider == "codex":
-            route += os.environ["SPITE_CODEX_IMAGE"]
+        if args.provider in ("codex", "opencode"):
+            route += os.environ["SPITE_" + args.provider.upper() + "_IMAGE"]
     identity = {"schema": 2, "route_sha256": hashlib.sha256(route.encode()).hexdigest(), "case": args.case, "provider": args.provider, "model": args.model,
                 "roles": dict(args.role), "role_order": [name for name, _ in args.role],
                 "fixture_sha256": fixture_digest(root, args.case)}
+    if args.max_tokens is not None or args.build_max_tokens is not None:
+        if args.provider in ("claude", "codex", "opencode"):
+            parser.error("--max-tokens requires an API model")
+        identity.update(max_tokens=args.max_tokens, build_max_tokens=args.build_max_tokens)
+    if args.temperature is not None:
+        identity["temperature"] = args.temperature
+    if args.tuning:
+        if args.provider != "ollama-native":
+            parser.error("--tuning requires ollama-native")
+        identity["tuning_sha256"] = hashlib.sha256(args.tuning.read_bytes()).hexdigest()
     if args.resume:
         report = json.loads((root / "benchmark.json").read_text(encoding="utf-8"))
-        if any(report.get(k) != v for k, v in identity.items()):
+        if (report.get("max_tokens") != args.max_tokens or
+                report.get("build_max_tokens") != args.build_max_tokens):
+            parser.error("resume requires the original response limit")
+        if report.get("temperature") != args.temperature:
+            parser.error("resume requires the original temperature setting")
+        if report.get("tuning_sha256") != identity.get("tuning_sha256") or any(report.get(k) != v for k, v in identity.items()):
             parser.error("resume requires the original case, provider, endpoint, model, ordered roles and saved pages")
         if report["passed"]:
             parser.error("this run already passed")
@@ -173,26 +201,65 @@ def main():
         report = {**identity, "stages": [], "passed": False, "next_stage": 0}
     report.update(direct_review=args.direct_review, corrections=args.corrections, max_requests=None if args.provider == "claude" else args.max_requests, timeout=args.timeout)
     checkpoint(root, report)
-    for index in range(start_at, len(plan)):
-        cmd = plan[index]
+    index = start_at
+    interface_repair = False
+    interface_retries = args.interface_retries
+    emit_retries = args.emit_retries
+    while index < len(plan):
+        cmd = ["build", plan[index][1], "--fix-interface"] if interface_repair else plan[index]
         print("Running", cmd[0], flush=True)
         previous = files_in_run(root)
+        record_dir = root / ("spite-spruce" if args.case == "words" else "spite-tally") / "records"
+        previous_tests = set(record_dir.glob("08-test-*.json"))
         flags = ["--provider", args.provider, "--model", args.model] if cmd[0] in ("init", "demo") else []
         start = time.monotonic()
         limits = [] if args.provider == "claude" else ["--max-requests", str(args.max_requests)]
+        limit = args.build_max_tokens if cmd[0] in ("build", "test") and args.build_max_tokens else args.max_tokens
+        if limit is not None:
+            limits += ["--max-tokens", str(limit)]
+        if args.temperature is not None:
+            limits += ["--temperature", str(args.temperature)]
+        if args.tuning:
+            limits += ["--tuning", str(args.tuning.resolve())]
         result = subprocess.run([sys.executable, "-I", str(RUNNER), "--root", str(root),
                                  "--timeout", str(args.timeout), *limits, *flags, *cmd], env=env)
-        report["stages"].append({"stage": cmd[0], "seconds": round(time.monotonic() - start, 2),
+        report["stages"].append({"stage": "interface-repair" if interface_repair else cmd[0], "seconds": round(time.monotonic() - start, 2),
                                  "exit": result.returncode, "index": index,
                                  "sessions": [json.loads(p.read_text(encoding="utf-8"))
                                               for p in sorted(files_in_run(root) - previous)]})
-        report["next_stage"] = index if result.returncode else index + 1
+        report["next_stage"] = index if result.returncode or interface_repair else index + 1
         if cmd[0] == "review":
             report["review_rounds"] = review_metrics(root, args.case)
         report["passed"] = cmd[0] == "verify" and result.returncode == 0
         checkpoint(root, report)
+        if interface_repair and not result.returncode:
+            interface_repair = False
+            continue  # Rerun the whole test stage, including the provenance scan.
         if result.returncode:
+            if cmd[0] == "test" and interface_retries:
+                scan = root / ".spite" / cmd[1] / "scans/latest.json"
+                findings = json.loads(scan.read_text(encoding="utf-8")).get("blocking") if scan.exists() else []
+                new_tests = set(record_dir.glob("08-test-*.json")) - previous_tests
+                checks = (json.loads(new_tests.pop().read_text(encoding="utf-8"))["checks"]
+                          if len(new_tests) == 1 else {})
+                if (checks.get("exit_code") == 0 and checks.get("diagnosis") == "provenance"
+                        and not checks.get("problems") and findings
+                        and all(item["file"] == "INTERFACE.md" for item in findings)):
+                    interface_retries -= 1
+                    interface_repair = True
+                    print("Requesting a restricted synthetic interface repair.", flush=True)
+                    continue
+            if cmd[0] == "emit" and emit_retries:
+                target = "demo" if args.case == "habits" else "quillmetric"
+                scan = root / ".spite" / target / "scans/latest.json"
+                findings = json.loads(scan.read_text(encoding="utf-8")).get("blocking") if scan.exists() else []
+                if findings and all(item["file"] == "README.md" or item["file"].startswith("docs/")
+                                    for item in findings):
+                    emit_retries -= 1
+                    print("Retrying only flagged synthetic release documentation.", flush=True)
+                    continue
             return result.returncode
+        index += 1
         if args.stop_after == cmd[0]:
             print("Paused. Resume with --resume and the same case, provider and role assignments.")
             return 0

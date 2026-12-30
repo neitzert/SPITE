@@ -19,7 +19,8 @@ class Provider:
 
     @property
     def env(self):
-        extra = {"compatible": ("SPITE_BASE_URL",), "codex": ("SPITE_CODEX_IMAGE",)}
+        extra = {"compatible": ("SPITE_BASE_URL",), "codex": ("SPITE_CODEX_IMAGE",),
+                 "opencode": ("SPITE_OPENCODE_IMAGE",)}
         return tuple(v for v in (self.key, self.port, *extra.get(self.wire, ())) if v)
 
     def address(self, model):
@@ -43,10 +44,11 @@ class Provider:
             if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name):
                 raise ValueError("use a Gemini model ID")
             return self.url.format(model=name)
-        if self.wire == "codex":
+        if self.wire in ("codex", "opencode"):
+            variable = "SPITE_" + self.wire.upper() + "_IMAGE"
             if not shutil.which("docker") or not re.fullmatch(
-                    r"[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64}", os.getenv("SPITE_CODEX_IMAGE", "")):
-                raise ValueError("Codex workers need Docker and a trusted local SPITE_CODEX_IMAGE pinned by digest")
+                    r"[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64}", os.getenv(variable, "")):
+                raise ValueError(f"{self.wire} workers need Docker and a trusted local {variable} pinned by digest")
         return self.url
 
 
@@ -63,6 +65,7 @@ CATALOG = {
     "llamacpp": Provider("chat", "/v1/chat/completions", "LLAMACPP_API_KEY", "SPITE_LLAMACPP_PORT", 8080),
     "vllm": Provider("chat", "/v1/chat/completions", "VLLM_API_KEY", "SPITE_VLLM_PORT", 8000),
     "compatible": Provider("compatible", "", "SPITE_API_KEY"),
+    "opencode": Provider("opencode", "docker://opencode"),
     "codex": Provider("codex", "docker://codex", "CODEX_API_KEY"),
 }
 LOCAL = ("ollama", "ollama-native")
@@ -169,6 +172,12 @@ def encode(wire, payload, key):
             body["tools"] = payload["tools"]
         if limit:
             body["options"] = {"num_predict": limit}
+        if "_temperature" in payload:
+            body.setdefault("options", {})["temperature"] = payload["_temperature"]
+        if "_keep_alive" in payload:
+            body["keep_alive"] = payload["_keep_alive"]
+        if payload.get("_context"):
+            body.setdefault("options", {})["num_ctx"] = payload["_context"]
     else:
         raise ValueError("unknown wire format")
     return headers, body
@@ -240,19 +249,34 @@ def decode(wire, data):
     msg = {"content": "\n".join(text), "_native": native}
     if calls:
         msg["tool_calls"] = calls
+    usage = {"prompt_tokens": incoming, "completion_tokens": outgoing}
+    if wire == "ollama":
+        for key in ("eval_duration", "prompt_eval_duration", "load_duration"):
+            if type(data.get(key)) is int:
+                usage[key] = data[key]
     return {"message": msg, "finish_reason": "content_filter" if blocked else ("tool_calls" if calls else "stop"),
-            "_usage": {"prompt_tokens": incoming, "completion_tokens": outgoing}}
+            "_usage": usage}
 
 
 def codex_turn(payload, timeout):
+    return worker_turn("codex", payload, timeout)
+
+
+def worker_turn(worker, payload, timeout):
     """Run a fresh CLI in an operator-supplied container. No host files are mounted."""
     if payload.get("max_tokens"):
-        raise ValueError("Codex CLI has no output token control")
-    image = os.environ["SPITE_CODEX_IMAGE"]
-    name = "spite-codex-" + secrets.token_hex(16)
+        raise ValueError("CLI workers have no output token control")
+    if worker not in ("codex", "opencode"):
+        raise ValueError("unknown CLI worker")
+    image = os.environ["SPITE_" + worker.upper() + "_IMAGE"]
+    name = f"spite-{worker}-" + secrets.token_hex(16)
     cmd = ["docker", "run", "--name", name, "--rm", "-i", "--pull=never", "--read-only", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,size=128m",
-           "--user", "65534:65534", "--workdir", "/tmp", "-e", "HOME=/tmp", "-e", "CODEX_HOME=/tmp/codex",
+           "--user", "65534:65534", "--workdir", "/tmp", "-e", "HOME=/tmp"]
+    if worker == "opencode":
+        cmd += ["--entrypoint", "opencode", image, "run", "--standalone", "--model", payload["model"]]
+    else:
+        cmd += ["-e", "CODEX_HOME=/tmp/codex",
            "-e", "CODEX_API_KEY", "--entrypoint", "codex", image, "exec", "--ephemeral", "--ignore-user-config",
            "--ignore-rules", "--no-read-memories", "--no-subagents", "--web-search", "disabled",
            "--disable", "shell_tool", "--sandbox", "read-only", "--skip-git-repo-check",
@@ -270,9 +294,9 @@ def codex_turn(payload, timeout):
             subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=3)
         except (OSError, subprocess.TimeoutExpired):
             pass
-        raise TimeoutError("Codex container timed out") from exc
+        raise TimeoutError(f"{worker} container timed out") from exc
     if proc.returncode:
-        raise OSError("Codex container failed")
+        raise OSError(f"{worker} container failed")
     reply = json.loads(proc.stdout)
     if reply.get("calls"):
         calls = [{"id": f"call-{i}", "type": "function",

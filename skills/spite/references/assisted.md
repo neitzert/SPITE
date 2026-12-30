@@ -1,0 +1,103 @@
+# Assisted execution and local calibration
+
+The development runner works with existing product workspaces. Individual commands remain available. No stage approves a target, accepts terms, freezes a specification, answers questions, emits a release or publishes on your behalf.
+
+## Preview and run
+
+Initialize the target and record the gate and terms decisions first. Use synthetic material for a first experiment. With the scripts folder on PATH, try the following commands.
+
+```sh
+spite --provider ollama-native --model MODEL demo sample --local-only
+spite run sample --from-dir skills/spite/assets/demo-target --plan
+spite run sample --from-dir skills/spite/assets/demo-target --direct-review
+spite status sample
+spite metrics sample
+```
+
+Use the path printed by demo if running from elsewhere. An optional `--profile routes.json` on run applies both sides and all role overrides to the saved workspace. With --plan it only previews them. Review effective destinations and environment overrides. Existing private backup settings still apply to actual stages.
+
+If review stops, check the lint report before using `spite resume sample --review-note "decision" --retries 1`. Each retry can consume additional inference sessions. A failed stage with no automatic remedy needs an individual command. Inspect assertion failures against the spec and choose test --fix-tests or build --fix only after determining which is wrong.
+
+Inspect the reviewed spec before `spite freeze sample`. Resume after that decision. Resolve outstanding questions through `spite qa sample`. The engine uses Docker for automatic tests. Run tests individually if you selected another sandbox. After a passing ship gate, choose the name and license explicitly with emit. Resume again to verify the local provenance bundle. Publication is a separate operator action.
+
+## Interruption and limits
+
+- `spite pause TARGET` takes effect after the current stage. `spite resume TARGET` continues from the gate records.
+- `spite cancel TARGET` preserves completed work. Use `spite run TARGET --restart` to begin a new run from the existing gates. This replaces the private run summary.
+- An interrupted stage leaves a running marker. Inspect both repositories and confirm no orphaned worker remains before `spite resume TARGET --recover`. An unfinished stage may repeat. Existing passed gates are reused.
+- The default invocation launches up to eight steps, with zero automatic stage retries. Set --max-steps, --retries (0 to 3) or --seconds. The time limit governs stage starts and session timeouts. A multi-session stage can run past it. Set --max-requests and --max-tokens before the command for per-session and per-response API limits. Only Claude Code supports --budget.
+- One assisted run holds a root lock. Use --gpu-slot 0 for an additional cooperative lock across roots under the same user. A slot does not select a physical device or stop unrelated processes. Set --keep-alive before the command for native Ollama residency in seconds, from 0 to 3600.
+- Private state lives in .spite/TARGET/run.json. Keep it private. The metrics command returns aggregate counters for stages launched by the assisted engine only. Missing usage is unknown. Status also lists manual gate records. A route change requires a new run.
+
+## Measure local inference
+
+```sh
+spite hardware
+spite --model MODEL optimize --local --out tuning.json
+spite --provider ollama-native --model MODEL --tuning tuning.json doctor --exercise
+spite --tuning tuning.json run TARGET --from-dir PAGES --gpu-slot 0
+```
+
+Choose the exact installed Ollama name. Calibration sends synthetic prompts to the loopback server and can load or evict models. It makes no global configuration changes. Use --contexts 8192 12288 24576 and --trials 2 to specify the default sweep. Each size gets a warm-up and timed trials. The recommendation is the smallest measured context within 10 percent of peak median generation speed. The local cache checks the model digest, hardware, driver, runtime, endpoint and workload. Refresh after changing competing workloads. Use benchmark --local for a fresh measurement, or optimize --local --refresh to replace an existing calibration.
+
+Tuning applies to the matching native Ollama model. Other routes keep their normal settings. The worker reserves 2048 output tokens unless --max-tokens specifies another limit. It estimates the prompt using encoded bytes and previous prompt usage, replaces duplicate long tool results with references, and increases the context only within measured sizes. If no size fits, shorten inputs or measure a larger one. When the same model is already fully resident in GPU memory, a session can reuse its current context if that size was measured, meets the recommendation and achieved at least 90 percent of peak median generation speed. This avoids reloading a smaller context between stages. Missing residency data leaves the normal selection in place. Model templates vary. Estimates do not guarantee that a backend retains every token.
+
+A local-only routing profile can include `"fallbacks": {"builder": "alternate"}` where alternate is another named Ollama route in the profile. Fallback happens only if the primary fails its local model preflight, before sending inputs. Explicit model or provider overrides suppress it. No fallback is attempted after a failed inference or to a hosted service.
+
+If the estimate exceeds the largest measured context, the session stops before sending the request. For larger evidence bundles, measure additional sizes supported by the model. Save a separate profile so existing benchmark checkpoints can still use their original calibration.
+
+```sh
+spite --model MODEL optimize --local --contexts 8192 12288 24576 32768 49152 --out larger.json
+```
+
+## Comparing model behavior
+
+For native Ollama pipeline sessions, place `--temperature 0.2` before the command to try lower sampling variability. Values from 0 to 2 are accepted. Omit the option for the model default. Assisted runs remember it on resume. Other providers keep their existing settings. Calibration uses a fixed synthetic workload with its own sampling settings.
+
+Both `benchmark.py` and `qualify.py` accept `--temperature` with native Ollama. A benchmark resume requires the original setting, including whether it was omitted. Even zero cannot guarantee the same output across runs. Compare fresh series with identical models and inputs, including failed attempts.
+
+## Diagnosing slow local runs
+
+Use `spite --vram-guard stop --tuning tuning.json run TARGET --from-dir PAGES` to stop before a native Ollama role if the remaining model weights appear larger than free GPU memory. The setting persists on resume. Set `--vram-guard warn` to continue with a warning or `--vram-guard off` to skip this check. Calibration and tuned pipeline sessions default to a warning.
+
+This estimate compares Ollama's installed size minus matching resident bytes against total free memory reported by NVIDIA across visible devices. It excludes context, temporary buffers and device placement constraints. Other cached models may be evictable. Missing telemetry allows execution to proceed. The check never unloads a model. Inspect other inference servers and idle workers before retrying. Avoid running calibration alongside another model.
+
+Compare `decode_tps` with `stage_tps` in `spite metrics TARGET`. Decode speed divides total generated tokens by total generation time. Stage speed includes loading, prompt processing, tools and tests across assisted stages. Operator pauses are excluded. Load, prompt and decode times are reported in seconds when available for every session. Missing timings appear as null.
+
+Under an Interop literals heading, put only the word none or one operator-approved identifier per line in inline code. Fenced blocks and bare names fail the crossing check. A reply that repeats all flagged lines unchanged uses the same repair budget as malformed replies.
+
+During direct review the worker reports rejected format checks without echoing the rejected response. Verified candidate quotations from an independent audit can identify the exact lines for a correction. The same retry limits apply and the independent audit runs again before approval.
+
+Passage corrections keep checklist IDs, core flags, numeric tokens and approved literal counts per line. A rejected response can use the existing two response repairs within the request limit. Every accepted correction still goes through the normal crossing checks and independent audit when enabled.
+
+## Restoring a workspace
+
+New workspaces preserve record bytes on both sides through Git attributes. For earlier workspaces, keep an untouched backup and compare record hashes after checkout, especially when using Git line-ending conversion. If verification fails, restore the exact original bytes before starting additional stages. Never rewrite links to make altered records pass.
+
+A local-only saved-page survey must save both observations and a source log. If the observations were saved but a reminder did not produce the source log, the runner can request CSV without tools within the same request limit. This recovery applies only to initial surveys with a header-only log. The runner checks the log again before writing, then runs the ordinary source checks.
+
+## Repairing interface documentation
+
+If tests pass but the provenance scan flags only INTERFACE.md, run `spite build TARGET --fix-interface` and then `spite test TARGET`. The restricted repair can write only INTERFACE.md. The runner discards the staged result if it changes other files or retains flagged wording. The complete scan must still pass before emission. A failing assertion requires a separate diagnosis.
+
+## Qualification
+
+Run `python -I skills/spite/scripts/qualify.py --model MODEL --auditor CHECKER --tuning tuning.json --out PRIVATE_DIR` with local models and Docker. It runs the synthetic benchmark scripts, using their fixture-only approvals and no publication. It requires five fresh word-count passes below 15 minutes each and three fresh habits passes. A test stage with passing conformance and findings confined to INTERFACE.md gets one restricted repair and a full retest. Use `--interface-retries 1` to opt in on a standalone synthetic benchmark. A synthetic emission with findings confined to README.md or docs gets one additional attempt, recorded separately. Each series stops at its first unresolved failure. Inspect private console logs and results.json. This tests live model reliability separately from the offline runner tests.
+
+Use `--role emit MODEL` to choose another installed Ollama model for release documentation. Repeat the flag for other roles, once per role. Select the independent reader with `--auditor`. Both qualify.py and benchmark.py accept `--max-tokens N` for the general response limit and `--build-max-tokens N` for a builder and tester override. Start a fresh benchmark when changing these limits. Passage repairs can retain valid corrections and request only the unresolved lines. The entire result must pass validation before writing.
+
+## Tracking updates
+
+Run `spite changes TARGET --from-dir PAGES --check` with a full directory of approved pages. It reports private lists of added, changed and removed paths against the latest passing survey. Omitted pages count as removals. Check for errors on stderr before interpreting exit 1 as a difference. Omit `--check` for a report only. This command never fetches pages, modifies the survey or starts an update.
+
+During an update, the test stage checks the previous specification against its recorded hash. Added and changed checklist IDs need test citations, including non-core requirements. Remove citations to deleted IDs. The full suite still runs. Verify an exported release independently with `python -I provenance/verify.py` from the release root.
+
+## Offline dashboard
+
+Run `spite dashboard TARGET --out summary.html` with a new filename outside both repositories. Open it locally and regenerate under a new name to refresh. The snapshot includes completed stages, earlier failures and aggregate measurements. It omits free text, paths, model names and credentials. Cost is unknown unless every session reports a USD amount. Review timing and usage data before sharing.
+
+## Sandbox and package migration
+
+Docker tests use a filtered snapshot, dropped capabilities, no new privileges and a workspace-specific dependency volume. If your project uses a setup command, rerun `spite test TARGET --setup` after upgrading or moving the workspace. Setup can use the network. Test launches inherit a limited host environment. Keep secrets out of the clean tree and explicit sandbox settings. Custom wrappers must supply their own isolation. Unsandboxed execution can access host files.
+
+The skill archive includes an explicit file list and uses fixed order, permissions, timestamps and LF line endings. When adding a distributable file, update PACKAGE_FILES in spite.py and compare two fresh builds before distribution.

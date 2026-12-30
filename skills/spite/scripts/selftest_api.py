@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
+import shutil
 import tempfile
 import threading
 import unittest
@@ -132,7 +134,9 @@ class ProviderTests(unittest.TestCase):
             spite.run_session(self.ctx, "survey", "saved", no_web=True)
         self.assertFalse(self.server.requests)
         self.ctx.args.budget = None
-        self.server.calls = [call("Read", "survey/raw/item"), call("Write", "survey/observations.md", content="notes")]
+        self.server.calls = [call("Read", "survey/raw/item"),
+                             call("Write", "survey/observations.md", content="notes " * 50),
+                             call("Write", "survey/sources.csv", content="id,url,title,accessed,kind,access\nS1,file:survey/raw/item,Manual,2026-01-01,page,public\n")]
         (self.ctx.dirty / "survey/raw").mkdir(parents=True)
         (self.ctx.dirty / "survey/raw/item").write_text("public")
         self.assertTrue(spite.run_session(self.ctx, "survey", "saved", no_web=True)["ok"])
@@ -283,6 +287,74 @@ class ProviderTests(unittest.TestCase):
                 api.run("compatible", "m", policy, "role", "task")
             chat.assert_called_once()
 
+    def test_interface_scope(self):
+        clean = self.ctx.clean
+        guide = clean / "INTERFACE.md"
+        guide.write_text("Old guide")
+        path = self.ctx.state / "scans/latest.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        spite.save_json(path, {"blocking": [dict(file="INTERFACE.md", kind="copied-text", detail="old guide")]})
+        def attempt(ctx, role, task, repo, interface_only=False):
+            self.assertTrue(interface_only)
+            (repo / "INTERFACE.md").write_text(task)
+            if task == "extra":
+                (repo / "extra.py").write_text("extra")
+            return dict(ok=True, why=None)
+        with patch.object(spite, "run_session", side_effect=attempt):
+            for bad in ("extra", "Old guide", "Old, guide.", ""):
+                self.assertTrue(spite.staged_build(self.ctx, bad, interface_only=True)[1])
+                self.assertEqual(guide.read_text(), "Old guide")
+                self.assertFalse((clean / "extra.py").exists())
+            self.assertFalse(spite.staged_build(self.ctx, "New guide", interface_only=True)[1])
+            self.assertEqual(guide.read_text(), "New guide")
+
+    def test_survey_requires_both_outputs(self):
+        policy = dict(role="survey", tools=["Read", "Write"], max_requests=4)
+        def turn(name, path):
+            tool = call(name, path, **({"content": "data"} if name == "Write" else {}))
+            return {"finish_reason": "tool_calls", "message": {"tool_calls": [dict(tool, id=path)]}}
+        def save(policy, name, args, reads, writes):
+            (reads if name == "Read" else writes).add(args["path"])
+            return "OK"
+        done = {"finish_reason": "stop", "message": {"content": "done"}}
+        start = turn("Read", "survey/raw/input")
+        start["message"]["tool_calls"].extend(turn("Write", "survey/sources.csv")["message"]["tool_calls"])
+        with patch.object(api, "execute", side_effect=save), patch.object(api, "chat") as chat:
+            chat.side_effect = [start, done, turn("Write", "survey/observations.md"), done]
+            self.assertEqual(api.run("compatible", "m", policy, "role", "task"), "done")
+            self.assertEqual(chat.call_count, 4)
+
+    def test_missing_source_log_recovery(self):
+        root = self.ctx.dirty
+        raw = root / "survey/raw"
+        raw.mkdir(parents=True)
+        (raw / "input").write_text("source")
+        source = raw.parent / "sources.csv"
+        header = "id,url,title,accessed,kind,access\n"
+        source.write_text(header)
+        policy = dict(role="survey", tools=["Read", "Write"], max_requests=4,
+                      root=str(root), local_only=True, log=str(root / "ops.jsonl"),
+                      read_dirs=["survey"], read_files=[], write_dirs=["survey"], write_files=[])
+        invalid = header + "S1,file:survey/raw/input,Title, subtitle,2026-01-01,page,public"
+        args = {"path": "survey/sources.csv", "content": invalid}
+        self.assertIn("six CSV fields", api.execute(policy, "Write", args, set(), set()))
+        self.assertEqual(source.read_text(), header)
+        tools = [dict(call("Read", "survey/raw/input"), id="read"),
+                 dict(call("Write", "survey/observations.md", content="notes " * 50), id="log")]
+        start = dict(finish_reason="tool_calls", message=dict(tool_calls=tools))
+        done = dict(finish_reason="stop", message=dict(content="done"))
+        csv_text = header + 'S1,file:survey/raw/input,"Title, subtitle",2026-01-01,page,public'
+        finish = dict(finish_reason="stop", message=dict(content=csv_text))
+        with patch.object(api, "check_local"), patch.object(api, "chat") as chat:
+            chat.side_effect = [start, done, done, finish]
+            api.run("ollama-native", "local", policy, "role", "task")
+            self.assertNotIn("tools", chat.call_args.args[2])
+            self.assertEqual(source.read_text(), csv_text + "\n")
+            chat.side_effect = [start, done, done]
+            with self.assertRaisesRegex(api.SessionError, "Missing required survey output"):
+                api.run("ollama-native", "local", policy, "role", "task")
+            self.assertEqual(source.read_text(), csv_text + "\n")
+
     def test_build_discard(self):
         original = self.ctx.clean / "main.py"
         original.write_bytes(b"old")
@@ -339,6 +411,57 @@ class ProviderTests(unittest.TestCase):
         with patch.dict(os.environ, SPITE_OLLAMA_PORT="123@remote"):
             with self.assertRaises(ValueError):
                 api.endpoint("ollama", "m")
+
+    def test_benchmark_interface_repair(self):
+        for case in ("success", "repeated", "mixed", "execution"):
+            out = self.ctx.root / case
+            argv = ["benchmark", "--out", str(out), "--model", "local", "--interface-retries", "1",
+                    "--build-max-tokens", "6144"]
+            calls = []
+            def simulate(command, env):
+                calls.append(command)
+                if "build" in command or "test" in command:
+                    self.assertEqual(command[command.index("--max-tokens")+1], "6144")
+                else:
+                    self.assertNotIn("--max-tokens", command)
+                fail = False
+                if "test" in command:
+                    fail = case != "success" or sum("test" in c for c in calls) == 1
+                    scan = Path(command[command.index("--root")+1]) / ".spite/quillmetric/scans/latest.json"
+                    scan.parent.mkdir(parents=True, exist_ok=True)
+                    files = ["INTERFACE.md"] + (["main.py"] if case == "mixed" else [])
+                    spite.save_json(scan, {"blocking": [{"file": name} for name in files]})
+                    records = scan.parents[3] / "spite-spruce/records"
+                    records.mkdir(parents=True, exist_ok=True)
+                    spite.save_json(records / f"08-test-{len(calls)}.json",
+                                    {"checks": {"exit_code": int(case == "execution"), "diagnosis": "provenance"}})
+                return argparse.Namespace(returncode=int(fail))
+            with patch.object(sys, "argv", argv), patch.object(benchmark.subprocess, "run", simulate):
+                self.assertEqual(benchmark.main(), int(case != "success"))
+            report = spite.load_json(next(out.glob("words-*/benchmark.json")))
+            stages = [s["stage"] for s in report["stages"]]
+            self.assertEqual(stages.count("interface-repair"), int(case not in ("mixed", "execution")))
+            self.assertEqual(stages.count("test"), 1 if case in ("mixed", "execution") else 2)
+            self.assertEqual("verify" in stages, case == "success")
+            self.assertEqual(sum("--fix-interface" in c for c in calls), int(case not in ("mixed", "execution")))
+
+    def test_benchmark_sampling(self):
+        out = self.ctx.root / "sampling"
+        args = ["--model", "local", "--provider", "ollama-native"]
+        argv = ["benchmark", "--out", str(out), *args, "--temperature", "0"]
+        with patch.object(sys, "argv", argv), patch.object(benchmark.subprocess, "run") as worker:
+            worker.return_value.returncode = 1
+            self.assertEqual(benchmark.main(), 1)
+            command = worker.call_args.args[0]
+            self.assertEqual(command[command.index("--temperature")+1], "0.0")
+        root = next(out.glob("words-*"))
+        for setting in ([], ["--temperature", "0.2"], ["--temperature", "nan"],
+                        ["--temperature", "0", "--max-tokens", "4096"],
+                        ["--temperature", "0", "--build-max-tokens", "6144"]):
+            with patch.object(sys, "argv", ["benchmark", "--resume", str(root), *args, *setting]), \
+                    patch.object(benchmark.subprocess, "run") as worker, self.assertRaises(SystemExit):
+                benchmark.main()
+            worker.assert_not_called()
 
     def test_benchmark(self):
         out = self.ctx.root / "runs"
@@ -452,6 +575,61 @@ class ProviderTests(unittest.TestCase):
             spite.cmd_review(self.ctx)
         self.assertFalse(spite.latest_record(self.ctx.dirty, "review")["checks"]["automatic_correction"])
 
+    def test_interop_list(self):
+        spec = self.review_fixture() + "## 9. Interop literals\n"
+        for item in ("APP", "\x60\x60\x60\nAPP\n\x60\x60\x60", "~~~\nAPP\n~~~", "- \x60v2-tag\x60 and APP"):
+            self.assertTrue(spite.lint_crossing(self.ctx, spec + item)[0])
+        for item in ("none", "- \x60v2-tag\x60"):
+            self.assertFalse(spite.lint_crossing(self.ctx, spec + item)[0])
+
+    def test_passage_constraints(self):
+        line = "C3 (core). Use v2-tag twice with 2.5 and 2.5."
+        constraints = {"P1": api.line_constraints(line, ["v2-tag"])}
+        for bad in (line, " " + line, line.replace("C3", "C4"), line.replace("(core)", ""),
+                    line.replace("v2-tag", ""), line + " v2-tag",
+                    line.replace("2.5", "3"), line.replace(" and 2.5", "")):
+            with self.assertRaises(api.PassageMismatch):
+                api.passage_reply(json.dumps({"P1": bad}), ["P1"], constraints)
+
+    def test_passage_constraint_repair(self):
+        spec = self.review_fixture()
+        original = "C3 (core). Widget handles 2 files."
+        good = "C3 (core). Accept 2 files."
+        self.server.per_request = True
+        self.server.steps = [self.review_step(spec + original), ([], "done"),
+                             ([], json.dumps({"P1": good.replace("2", "two")})),
+                             ([], json.dumps({"P1": good})), self.audit_step("NONE"), ([], "done")]
+        spite.cmd_review(self.ctx)
+        self.assertIn("P1 changed numbers", self.server.requests[3][2]["messages"][-1]["content"])
+        self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(), spec + good)
+
+    def test_partial_passage_repair(self):
+        spec = self.review_fixture()
+        self.server.per_request = True
+        first = spec + "Widget left.\nWidget has 2 files."
+        self.server.steps = [self.review_step(first), ([], "done"),
+                             ([], json.dumps({"P1": "Left.", "P2": "Three files."})),
+                             ([], json.dumps({"P2": "There are 2 files."})),
+                             self.audit_step("NONE"), ([], "done")]
+        spite.cmd_review(self.ctx)
+        self.assertIn('["P2"]', self.server.requests[3][2]["messages"][-1]["content"])
+        self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(),
+                         spec + "Left.\nThere are 2 files.")
+
+    def test_retained_passage_repair(self):
+        spec = self.review_fixture()
+        source = "alpha beta gamma delta epsilon zeta eta theta"
+        (self.ctx.dirty / "survey/page").write_text(source)
+        first = spec + source
+        self.server.per_request = True
+        repeated = "New: " + source.upper().replace(" ", ", ")
+        self.server.steps = [self.review_step(first), ([], "done"),
+                             ([], json.dumps({"P1": repeated})), ([], json.dumps({"P1": "New description."})),
+                             self.audit_step("NONE"), ([], "done")]
+        spite.cmd_review(self.ctx)
+        self.assertIn("still copies", self.server.requests[3][2]["messages"][-1]["content"])
+        self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(), spec + "New description.")
+
     def test_line_correction(self):
         spec = self.review_fixture()
         source = "alpha beta gamma delta epsilon zeta eta theta"
@@ -501,6 +679,18 @@ class ProviderTests(unittest.TestCase):
                 spite.cmd_review(self.ctx)
             self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(), first)
 
+    def test_repeated_edits_keep_stop_limit(self):
+        policy = {"role": "builder", "tools": ["Edit"], "max_requests": 6}
+        edit = dict(call("Edit", "main.py", old="a", new="b"), id="x")
+        turn = {"finish_reason": "tool_calls", "message": {"tool_calls": [edit]}}
+        with patch.object(api, "execute", return_value="Expected a unique match"), \
+                patch.object(api, "chat", return_value=turn) as chat:
+            with self.assertRaisesRegex(api.SessionError, "Three identical"):
+                api.run("compatible", "m", policy, "role", "task")
+            self.assertEqual(chat.call_count, 3)
+            self.assertTrue(any("third repetition" in str(m.get("content")) for m in
+                                chat.call_args.args[2]["messages"] if m["role"] == "user"))
+
     def test_alternating_reads(self):
         policy = {"role": "builder", "tools": ["Read"], "max_requests": 12}
         def read(name):
@@ -547,6 +737,18 @@ class ProviderTests(unittest.TestCase):
             self.assertNotIn("tools", chat.call_args.args[2])
             self.assertEqual((root / "spec/reviewed-spec.md").read_text(), spec)
 
+    def test_direct_feedback(self):
+        spec = self.direct_fixture()
+        self.server.per_request = True
+        bad = spec.replace("C2 (core)", "C2") + "---NOTES---\nPrivate rejected reply."
+        self.server.steps = [([], bad), ([], spec + "---NOTES---\nUpdated."), ([], "NONE")]
+        spite.cmd_review(self.ctx)
+        repair = self.server.requests[1][2]["messages"][-1]["content"]
+        self.assertIn("checklist IDs or core flags differ", repair)
+        self.assertIn("C2 (core).", repair)
+        self.assertNotIn("Private rejected reply", repair)
+        self.assertEqual(spite.latest_record(self.ctx.dirty, "review")["result"], "pass")
+
     def test_direct_review(self):
         spec = self.direct_fixture()
         (self.ctx.dirty / "spec/reviewed-spec.md").write_text("stale answer")
@@ -563,6 +765,23 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("Private changes.", str(self.server.requests[1]))
         self.assertNotIn("draft-spec.md", self.server.requests[1][2]["messages"][1]["content"])
         self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(), spec)
+        self.assertEqual(spite.latest_record(self.ctx.dirty, "review")["result"], "pass")
+
+    def test_direct_audit_passage_recheck(self):
+        spec = self.direct_fixture()
+        self.ctx.args.corrections = 2
+        first = spec + "Widget left.\nWidget right.\n"
+        self.server.steps = [([], first + "---NOTES---\nPrivate."),
+                             ([], json.dumps({"P1": "Count files.", "P2": "Print result."})),
+                             ([], "FINDING: Count files. | full manual | similar wording"),
+                             ([], json.dumps({"P1": "Calculate file totals."})),
+                             ([], "NONE")]
+        spite.cmd_review(self.ctx)
+        self.assertFalse(self.server.steps)
+        saved = (self.ctx.dirty / "spec/reviewed-spec.md").read_text()
+        self.assertEqual(saved, spec + "Calculate file totals.\nPrint result.\n")
+        self.assertNotIn("Print result.", str(self.server.requests[3]))
+        self.assertIn("Calculate file totals.", str(self.server.requests[4]))
         self.assertEqual(spite.latest_record(self.ctx.dirty, "review")["result"], "pass")
 
     def test_direct_audit_quotes(self):
@@ -588,11 +807,22 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("Preserve all findings", str(self.server.requests[2]))
         self.assertIn("second reader:", (self.ctx.dirty / "spec/lint-report.txt").read_text())
 
+    def test_plain_none_marker(self):
+        spec = "## Interchange formats\nC1 (core). Read.\n## Interop literals\n"
+        evidence = {"spec/draft-spec.md": spec, "approved_literals": []}
+        suffix = "\n---NOTES---\nChecked."
+        with self.assertRaisesRegex(api.ReviewMismatch, "plain none"):
+            api.review_reply(spec + "`none`" + suffix, evidence)
+        self.assertIn("none", api.review_reply(spec + "none" + suffix, evidence)[0])
+        evidence["approved_literals"] = ["none"]
+        self.assertIn("`none`", api.review_reply(spec + "`none`" + suffix, evidence)[0])
+
     def test_direct_invalid(self):
         spec = self.direct_fixture()
         evidence = {"spec/draft-spec.md": spec, "approved_literals": ["v2-tag"]}
         for bad in (spec.replace("C2", "C1"), spec.replace("(core)", ""), spec.replace("v2-tag", ""),
-                    spec.replace("Interchange", "Formats"), spec + "C3. Added"):
+                    spec.replace("Interchange", "Formats"), spec + "C3. Added",
+                    spec + "## Interop literals\n~~~\nv2-tag\n~~~"):
             with self.assertRaises(ValueError):
                 api.review_reply(bad + "\n---NOTES---\nChanges.", evidence)
         self.server.steps = [([], spec)] * 3
@@ -847,6 +1077,19 @@ class Count(unittest.TestCase):
         self.assertTrue(spite.latest_record(clean, "test")["checks"]["sandboxed"])
         ok, info = spite.sc.verify_bundle(clean / "provenance")
         self.assertTrue(ok, info)
+        impact = spite.latest_record(clean, "test")["checks"]["requirement_coverage"]["update"]
+        self.assertIn("C1", impact["changed"])
+        self.assertFalse(impact["affected_without_test"])
+        with tempfile.TemporaryDirectory() as isolated:
+            export = Path(isolated) / "bundle"
+            shutil.copytree(clean / "provenance", export)
+            cmd = [sys.executable, "-I", str(export / "verify.py")]
+            result = subprocess.run(cmd, cwd=isolated, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            (export / "frozen-spec.md").write_text("modified")
+            result = subprocess.run(cmd, cwd=isolated, capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"PROBLEMS FOUND", result.stdout)
         published_delta = clean / "provenance/frozen-delta.md"
         self.assertTrue(published_delta.is_file())
         published_delta.write_text("changed after release")

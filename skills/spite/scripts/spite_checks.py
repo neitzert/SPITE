@@ -25,6 +25,26 @@ CHECK_ID = re.compile(r"^\W*(C\d+)\b")
 CITED_ID = re.compile(r"(?<![A-Za-z0-9])[cC](\d+)(?![0-9A-Za-z])")
 
 
+WORD = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)?")
+
+
+def overlap_words(text, drop=frozenset()):
+    return [w for w in WORD.findall(text.lower()) if not w.isdigit() and w not in drop]
+
+
+def interop_items(text):
+    """Yield each listed literal, or None for a malformed entry."""
+    in_section = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            in_section = "interop literal" in line.lower()
+            continue
+        if in_section and line.strip():
+            item = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", line.strip())
+            if item.lower() not in ("none", "none."):
+                yield item[1:-1] if re.fullmatch(r"`[^`]+`", item) else None
+
+
 def checklist_ids(spec_text):
     """Conformance checklist ids in a spec: {"C4": True if the item is marked (core)}."""
     ids = {}
@@ -155,7 +175,41 @@ def chain_fields(records_dir, other_records_dir=None):
     return fields
 
 
+def release_errors(records):
+    """Match successful releases to their own test run and previous release."""
+    tested = False
+    last = None
+    received = False
+    for _, path, record in records:
+        step = record.get("step")
+        if step in ("spec-received", "build", "qa", "config"):
+            tested = False
+            if step == "spec-received":
+                received = True
+        elif step == "test":
+            tested = record.get("result") == "pass"
+        elif step == "emit" and record.get("result") == "pass":
+            if not tested:
+                yield f"{path.name} has no passing test after the latest build or specification change"
+            checks = record.get("checks", {})
+            previous = checks.get("previous_release_record_sha256")
+            prior_spec = checks.get("previous_frozen_spec_sha256")
+            changed = last and (received or checks.get("spec_sha256") != last[1])
+            if changed or previous or prior_spec or checks.get("update_number"):
+                if not last or previous != sha256_file(last[0]) or prior_spec != last[1]:
+                    yield f"{path.name} does not identify the preceding release and frozen specification"
+            last = path, checks.get("spec_sha256")
+            received = False
+
+
 def verify_bundle(path):
+    try:
+        return _verify_bundle(path)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+        return False, ["  FAIL  unreadable or malformed provenance data"]
+
+
+def _verify_bundle(path):
     """Check a published provenance folder. Needs nothing but that folder.
 
     Returns (ok, lines). Verifies the frozen spec against its stated hash, each side's record
@@ -206,7 +260,7 @@ def verify_bundle(path):
     for side, items in sides.items():
         items.sort(key=lambda t: (t[0], t[2].get("date", ""), t[1].name))
         for _, p, _ in items:
-            all_hashes[sha256_file(p)] = p.name
+            all_hashes[sha256_file(p)] = side
     for side, items in sides.items():
         if not items:
             bad(f"no {side}-side records")
@@ -231,7 +285,7 @@ def verify_bundle(path):
             good(f"{side}: {len(items)} records form an unbroken chain")
         for _, p, rec in items:
             link = rec.get("other_side_head_sha256")
-            if link and link not in all_hashes:
+            if link and all_hashes.get(link) != ("dirty" if side == "clean" else "clean"):
                 bad(f"{side}: {p.name} points at a record of the other side that is not in this folder")
     crossed = [rec for items in sides.values() for _, _, rec in items if rec.get("other_side_head_sha256")]
     if crossed and not any(m.startswith("dirty: ") or m.startswith("clean: ") for m in problems):
@@ -288,6 +342,9 @@ def verify_bundle(path):
             good(f"{named} build-side records name the frozen spec in force at the time")
         earlier = [h for h in history if h != frozen]
         for h in earlier:
+            if not re.fullmatch(r"[a-f0-9]{64}", h):
+                bad("invalid prior spec hash")
+                continue
             old = root / "frozen-history" / f"{h}.md"
             if not old.is_file():
                 bad(f"an earlier frozen spec ({h[:16]}...) is named by the records but not in this folder")
@@ -295,12 +352,12 @@ def verify_bundle(path):
                 bad(f"the earlier frozen spec {old.name} does not match its own hash")
         if earlier and not any("earlier frozen spec" in m for m in problems):
             good(f"{len(earlier)} earlier frozen spec(s) from before an update are present and match their hashes")
-        steps = [rec.get("step") for _, _, rec in sides["clean"]]
-        passed_test = any(rec.get("step") == "test" and rec.get("result") == "pass" for _, _, rec in sides["clean"])
-        if "emit" in steps and not passed_test:
-            bad("a release record exists but no passing test record does")
-        elif passed_test:
-            good("a passing test record precedes the release")
+        issues = list(release_errors(sides["clean"]))
+        for issue in issues:
+            bad(issue)
+        if not issues and any(r.get("step") == "emit" and r.get("result") == "pass"
+                              for _, _, r in sides["clean"]):
+            good("each release follows passing tests and any update identifies its predecessor")
     lines.append("")
     lines.append("This checks that the published record is complete and unaltered since it was written.")
     lines.append("It cannot check that the record is true: that rests on who kept it and how.")

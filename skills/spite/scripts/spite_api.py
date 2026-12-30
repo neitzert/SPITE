@@ -1,4 +1,7 @@
 """Stateless provider worker. Only the runner opens files on a model's behalf."""
+import csv
+import io
+import hashlib
 import json
 import os
 import re
@@ -105,10 +108,22 @@ def execute(policy, name, args, reads, writes):
                 return "Read denied"
             original = path.read_text(encoding="utf-8")
             if not args["old"] or original.count(args["old"]) != 1:
-                return "Expected a unique match"
+                return ("Expected a unique match. Do not retry the same Edit. Copy an exact, unique "
+                        "span from the latest Read or use Write with the complete corrected file.")
+            if args["old"] == args["new"]:
+                return "Edit would make no change. Continue to the next required output."
             content = original.replace(args["old"], args["new"], 1)
         else:
             content = args["content"]
+        if policy["role"] == "survey" and relative.as_posix().casefold() == "survey/sources.csv":
+            try:
+                rows = csv.reader(io.StringIO(content, newline=""), strict=True)
+                if next(rows, []) != ["id", "url", "title", "accessed", "kind", "access"]:
+                    return "Use the exact CSV header id,url,title,accessed,kind,access and all source rows."
+                if any(row and len(row) != 6 for row in rows):
+                    return "Expected six CSV fields per row. Double-quote titles containing commas. Rewrite the complete log."
+            except csv.Error:
+                return "Invalid CSV quoting. Write the full log with six fields per row."
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content.encode("utf-8"))
         writes.add(relative.as_posix())
@@ -124,8 +139,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def chat(url, key, payload, timeout=3600, provider="openai"):
     wire = providers.CATALOG[provider].wire
-    if wire == "codex":
-        return providers.codex_turn(payload, timeout)
+    if wire in ("codex", "opencode"):
+        return providers.worker_turn(wire, payload, timeout)
     headers, body = providers.encode(wire, payload, key)
     request = urllib.request.Request(url, json.dumps(body).encode(), headers)
     handlers = [NoRedirect]
@@ -211,7 +226,18 @@ def parse_turn(choice, allowed):
     return msg, parsed
 
 
-def passage_reply(text, keys):
+class PassageMismatch(ValueError):
+    """Only runner-generated keys and constraint labels may enter repair feedback."""
+
+
+def line_constraints(line, literals):
+    return {"digest": hashlib.sha256(line.strip().encode()).hexdigest(),
+            "checklist": checks.checklist_ids(line),
+            "numbers": sorted(re.findall(r"\b\d+(?:\.\d+)?\b", line)),
+            "literals": {lit: line.count(lit) for lit in literals if lit}}
+
+
+def passage_reply(text, keys, constraints=None, *, accepted=None):
     """Accept an exact ID-to-line mapping. Never accept paths, commands or duplicate IDs."""
     def unique(pairs):
         obj = dict(pairs)
@@ -230,6 +256,26 @@ def passage_reply(text, keys):
                 or value.splitlines() != [value] or "\x00" in value):
             raise ValueError("expected one nonempty line per passage")
         value.encode("utf-8")
+    if constraints:
+        issues = []
+        changed = False
+        for key, expected in constraints.items():
+            before = len(issues)
+            actual = line_constraints(result[key], expected["literals"])
+            changed |= actual["digest"] != expected["digest"]
+            if expected.get("blocked"):
+                normalized = " " + " ".join(checks.overlap_words(result[key])) + " "
+                if any(" " + phrase + " " in normalized for phrase in expected["blocked"]):
+                    issues.append(f"{key} still copies a flagged sequence. Change sentence structure")
+            for field in ("checklist", "numbers", "literals"):
+                if actual[field] != expected[field]:
+                    issues.append(f"{key} changed {field}")
+            if accepted is not None and before == len(issues) and actual["digest"] != expected["digest"]:
+                accepted[key] = result[key]
+        if issues:
+            raise PassageMismatch(", ".join(issues))
+        if not changed:
+            raise PassageMismatch("All lines were unchanged. Rewrite the flagged wording with different syntax")
     return result
 
 
@@ -261,7 +307,10 @@ def audit_evidence(policy, reviewer=False, include_prior=True):
     config = execute(policy, "Read", {"path": "spite.json"}, seen, set())
     if "spite.json" not in seen:
         raise SessionError("Cannot verify approved interchange literals.")
-    evidence["approved_literals"] = json.loads(config).get("interop_literals", [])
+    settings = json.loads(config)
+    evidence["approved_literals"] = settings.get("interop_literals", [])
+    if reviewer:
+        evidence["forbidden_marks"] = settings.get("marks", [])
     encoded = json.dumps(evidence, ensure_ascii=False)
     if len(encoded) > 32000:
         raise SessionError("Cannot supply complete evidence for direct review or audit.")
@@ -286,17 +335,48 @@ def new_read_results(batch, seen):
     return progress
 
 
+class ReviewMismatch(ValueError):
+    """Fixed diagnostic labels only, without quoting the rejected output."""
+
+
+def checklist_prompt(evidence):
+    draft = evidence["spec/draft-spec.md"]
+    ids = checks.checklist_ids(draft)
+    if not ids or sum(bool(checks.CHECK_ID.match(line)) for line in draft.splitlines()) != len(ids):
+        raise SessionError("Direct review needs a draft with unique checklist IDs. Inspect partition.")
+    labels = [key + (" (core)." if core else ".") for key, core in ids.items()]
+    form = ("a bullet like - `identifier` with the approved value in single backticks"
+            if evidence["approved_literals"] else "the plain word none without backticks or quotes")
+    return ("For the Interop literals section use " + form + ". No code blocks. "
+            "Start each checklist line with the matching prefix exactly once. "
+            "Use no other checklist IDs. Prefixes: " + ", ".join(labels))
+
+
 def review_reply(text, evidence):
     spec, separator, notes = text.strip().replace("\r\n", "\n").partition("\n---NOTES---\n")
     draft = evidence["spec/draft-spec.md"]
     ids = checks.checklist_ids(draft)
-    if (not separator or not notes.strip() or text.count("---NOTES---") != 1 or "\x00" in text
-            or not spec.startswith("#") or not re.search(r"(?im)^#+ .*interchange", spec)
-            or not ids or checks.checklist_ids(spec) != ids
+    errors = []
+    if not separator or not notes.strip() or text.count("---NOTES---") != 1:
+        errors.append("missing or duplicate notes separator or empty notes")
+    if "\x00" in text or not spec.startswith("#"):
+        errors.append("expected Markdown starting with a heading and no null bytes")
+    if not re.search(r"(?im)^#+ .*interchange", spec):
+        errors.append("missing Interchange heading")
+    if (not ids or checks.checklist_ids(spec) != ids
             or sum(bool(checks.CHECK_ID.match(line)) for line in draft.splitlines()) != len(ids)
-            or sum(bool(checks.CHECK_ID.match(line)) for line in spec.splitlines()) != len(ids)
-            or any(v in draft and v not in spec for v in evidence["approved_literals"])):
-        raise ValueError("invalid review or missing requirements")
+            or sum(bool(checks.CHECK_ID.match(line)) for line in spec.splitlines()) != len(ids)):
+        errors.append("checklist IDs or core flags differ from draft")
+    if any(v in draft and v not in spec for v in evidence["approved_literals"]):
+        errors.append("missing approved interchange literal")
+    listed = list(checks.interop_items(spec))
+    if not evidence["approved_literals"] and any(v and v.lower() == "none" for v in listed):
+        errors.append("none was marked as an identifier. Use plain none without any backticks or quotes")
+    if None in listed:
+        errors.append("invalid Interop literals list. Use none or a bullet with single backticks "
+                      "around each approved name. No triple backticks, code blocks or commentary")
+    if errors:
+        raise ReviewMismatch(", ".join(errors))
     text.encode("utf-8")
     return spec.strip() + "\n", notes.strip() + "\n"
 
@@ -342,17 +422,27 @@ def direct_instructions(reviewing):
                "then a line containing exactly ---NOTES--- and your private reviewer notes. "
                "Use concise original wording. Avoid eight consecutive words shared with any source. "
                "Keep each checklist ID on its own line with its original core status. "
-               "Keep an Interchange heading. No enclosing fences."
+               "Keep an Interchange heading. Under Interop literals use only none or one approved "
+               "identifier per line in inline code. No placeholder commands or enclosing fences."
                if reviewing else "Reply only NONE or one FINDING: line per issue."))
 
 
 def run(provider, model, policy, body, task):
     deadline = time.monotonic() + policy.get("session_timeout", 3600)
     url, key = endpoint(provider, model)
-    if policy.get("local_only"):
+    tuning, context, prefix = None, 0, None
+    if policy.get("local_only") or policy.get("tuning"):
         check_local(provider, model)
+    if policy.get("tuning"):
+        import spite_optimize
+        profile = Path(policy["tuning"])
+        if json.loads(profile.read_text(encoding="utf-8")).get("model") == model:
+            base = url.split("/api/")[0]
+            tuning = spite_optimize.read_profile(profile, spite_optimize.fingerprint(base, model))
+            context = spite_optimize.resident_context(base, model, tuning)
     role_body = body
     passages = policy.get("passage_ids")
+    pending_ids, accepted = passages, {}
     reviewing = policy["role"] == "reviewer"
     direct = policy.get("direct_review") and not passages
     if direct:
@@ -365,6 +455,9 @@ def run(provider, model, policy, body, task):
             body = ("Act as a clean-room reviewer. Reconstruct the behavioral contract in fresh concise "
                     "Markdown from the supplied data. Use the saved pages as the authority for facts. "
                     "Keep each functional requirement. Use terse contract notation and avoid repeating details. "
+                    "Replace every forbidden mark outside approved literals. In examples, tables and tests "
+                    "replace branded executable names with a neutral placeholder such as APP, retaining "
+                    "the operation and flags. Rename branded metaphors as functional descriptions. "
                     "Remove names, branding, URLs, source wording, decorative details, invented constraints, "
                     "and unapproved identifiers. Preserve approved interchange literals exactly. "
                     "Preserve each checklist ID and its (core) flag exactly, rewriting each check as a "
@@ -385,6 +478,8 @@ def run(provider, model, policy, body, task):
                     "The runner verifies both substrings. If no issues remain after checking, return NONE.")
             task = "Compare the candidate to the saved pages independently and return only the verdict."
         body += direct_instructions(reviewing)
+        if reviewing:
+            task += "\n" + checklist_prompt(json.loads(evidence))
         bundle = "Evidence (JSON): " + evidence if reviewing else audit_prompt(json.loads(evidence))
         task = bundle + "\n\n" + task
     elif passages:
@@ -405,6 +500,8 @@ def run(provider, model, policy, body, task):
     reads, writes = set(), set()
     remaining = policy.get("max_requests", 80)
     previous, repeats, retries = None, 0, 0
+    interface_reminded = False
+    survey_output = None
     seen_reads, stalled = {}, 0
     final_audit = bool(direct and not reviewing)
     nudged = False
@@ -418,23 +515,42 @@ def run(provider, model, policy, body, task):
         if policy.get("max_tokens"):
             key_name = "max_completion_tokens" if provider == "openai" else "max_tokens"
             payload[key_name] = policy["max_tokens"]
+        if provider == "ollama-native" and policy.get("temperature") is not None:
+            payload["_temperature"] = policy["temperature"]
+        if provider == "ollama-native" and policy.get("keep_alive") is not None:
+            payload["_keep_alive"] = policy["keep_alive"]
+        if tuning:
+            try:
+                payload["messages"] = spite_optimize.compact(messages)
+                context = spite_optimize.context_for(tuning, payload, context, prefix)
+            except ValueError as exc:
+                raise SessionError(str(exc)) from exc
+            payload["_context"] = context
+            payload.setdefault("max_tokens", 2048)
         try:
             usage = {}
             try:
-                if provider == "codex":
+                if provider in ("codex", "opencode"):
                     # Reserve time to remove a timed-out container before the runner kills this worker.
                     limit = deadline - time.monotonic() - 5
                     if limit <= 0:
-                        raise SessionError("Insufficient time remaining for a Codex turn.")
+                        raise SessionError("Insufficient time remaining for a CLI turn.")
                     choice = chat(url, key, payload, timeout=limit, provider=provider)
                 else:
                     choice = chat(url, key, payload, provider=provider)
                 usage = choice.get("_usage") or {}
+                tokens = usage.get("prompt_tokens")
+                if tuning and type(tokens) is int and tokens > 0:
+                    prefix = (len(messages), tokens)
+                    if tokens >= context - 64:
+                        raise SessionError("Local context full. Increase the measured context before retrying.")
             finally:
                 if policy.get("metrics"):
                     counts = {k: v for k, v in usage.items()
-                              if k in ("prompt_tokens", "completion_tokens") and type(v) is int and v >= 0}
+                              if k in ("prompt_tokens", "completion_tokens", "eval_duration", "prompt_eval_duration", "load_duration") and type(v) is int and v >= 0}
                     with open(policy["metrics"], "a", encoding="utf-8") as log:
+                        if context:
+                            counts["context"] = context
                         log.write(json.dumps(counts) + "\n")
             msg, parsed = parse_turn(choice, policy["tools"] if "tools" in payload else ())
             if direct and reviewing:
@@ -444,24 +560,54 @@ def run(provider, model, policy, body, task):
                         raise SessionError("Cannot save direct review.")
                 return "Saved direct review."
             if passages:
-                passage_reply(msg["content"], passages)
-                return msg["content"]
+                constraints = policy.get("line_constraints") or {}
+                subset = {k: constraints[k] for k in pending_ids} if constraints else None
+                revised = passage_reply(msg["content"], pending_ids, subset, accepted=accepted)
+                merged = json.dumps({**accepted, **revised}, ensure_ascii=False)
+                passage_reply(merged, passages, constraints)
+                return merged
         except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
             if repairs >= 2 or not remaining:
+                if isinstance(exc, (ReviewMismatch, PassageMismatch)):
+                    raise SessionError("Rejected response: " + str(exc)) from exc
                 raise SessionError("Malformed provider response. Check provider tool support.") from exc
             repairs += 1
             if final_audit:
                 raise SessionError("Invalid final audit verdict.") from exc
             if direct:
-                messages.append({"role": "user", "content":
+                feedback = ("Rejected: " + str(exc) + ". ") if isinstance(exc, ReviewMismatch) else ""
+                messages.append({"role": "user", "content": feedback + checklist_prompt(json.loads(evidence)) + "\n" +
                                  "Return the entire Markdown spec with the original checklist IDs, core flags, "
                                  "approved literals and Interchange heading, then ---NOTES--- on its own line "
                                  "and nonempty reviewer notes."})
                 continue
             if passages:
-                messages.append({"role": "user", "content":
+                pending_ids = [k for k in passages if k not in accepted]
+                feedback = str(exc) + ". " if isinstance(exc, PassageMismatch) else ""
+                if policy.get("line_constraints"):
+                    feedback += ("Revise only the requested keys from the original passages. Use compact "
+                                 "condition -> result clauses, reorganize facts and avoid copied phrases. ")
+                    for key in pending_ids:
+                        item = policy["line_constraints"][key]
+                        if item.get("blocked"):
+                            feedback += key + " must rephrase these sequences: " + json.dumps(item["blocked"][:4]) + ". "
+
+                if accepted:
+                    # Keep the original instructions, but remove completed lines from the retry.
+                    heading, sep, rest = task.partition("\n")
+                    try:
+                        data, end = json.JSONDecoder().raw_decode(rest)
+                        data["passages"] = {k: data["passages"][k] for k in pending_ids}
+                        retry_task = heading + sep + json.dumps(data, ensure_ascii=False) + rest[end:]
+                        messages = [{"role": "system", "content": body},
+                                    {"role": "user", "content": retry_task}]
+                        prefix = None
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                messages.append({"role": "user", "content": feedback +
+                                 "Keep digits as digits, words as words and checklist prefixes unchanged. "
                                  "Return one JSON object with exactly these keys and a single nonempty "
-                                 "replacement line per key: " + json.dumps(passages)})
+                                 "replacement line per key: " + json.dumps(pending_ids)})
                 continue
             messages.append({"role": "user", "content":
                              "Your last response was malformed. No calls from that response were executed. "
@@ -475,6 +621,16 @@ def run(provider, model, policy, body, task):
             time.sleep(2 ** retries)
             continue
         retries = 0
+        if survey_output:
+            output = msg["content"].strip()
+            if (not output.startswith("id,url,title,accessed,kind,access\n") or len(output.splitlines()) < 2
+                    or "\x00" in output or "~~~" in output or "```" in output):
+                raise SessionError("Missing or malformed source log response.")
+            if execute(policy, "Read", {"path": survey_output}, reads, writes).strip() != "id,url,title,accessed,kind,access":
+                raise SessionError("Source log is no longer empty.")
+            if execute(policy, "Write", {"path": survey_output, "content": output + "\n"}, reads, writes) != "OK":
+                raise SessionError("Cannot save the missing source log.")
+            return "Saved source log for survey validation."
         if final_audit:
             verdict = msg["content"].strip()
             valid = (audit_quotes(verdict, json.loads(evidence)) if direct else
@@ -503,6 +659,24 @@ def run(provider, model, policy, body, task):
             problem = None
             if missing:
                 problem = "Missing required Read: " + ", ".join(missing)
+            elif policy["role"] == "survey" and not policy.get("question"):
+                pending = sorted({"survey/sources.csv", "survey/observations.md"} - writes)
+                if (pending == ["survey/sources.csv"] and nudged and remaining and not policy.get("update")
+                        and policy.get("local_only") and {"Read", "Write"} <= set(policy["tools"])
+                        and execute(policy, "Read", {"path": pending[0]}, reads, writes).strip()
+                        == "id,url,title,accessed,kind,access"):
+                    survey_output = pending[0]
+                    tools = []
+                    messages.append({"role": "user", "content":
+                                     "No tools. The runner will save your response as survey/sources.csv. "
+                                     "Return ONLY CSV starting with id,url,title,accessed,kind,access followed "
+                                     "by one row per source read. Match observation IDs. Use public for access "
+                                     "and the supplied date. No Markdown or additional text."})
+                    continue
+                if pending:
+                    problem = ("Missing required survey output: " + ", ".join(pending) +
+                               ". Save each missing file. The observation log needs at least 50 words "
+                               "of supported observations. Preserve existing source rows.")
             elif policy["role"] not in ("identify", "diagnose") and not writes:
                 problem = "No successful Write or Edit. Check the private audit log."
             elif policy["role"] == "auditor" and "spec/audit-findings.md" in writes:
@@ -528,6 +702,12 @@ def run(provider, model, policy, body, task):
                       if name in policy["tools"] else "Invalid tool or arguments")
             batch.append((name, args, result))
             messages.append({"role": "tool", "tool_call_id": ident, "content": result})
+        if policy["role"] == "builder" and "INTERFACE.md" in writes and len(writes) > 1 and not interface_reminded:
+            interface_reminded = True
+            messages.append({"role": "user", "content":
+                             "Implementation files and INTERFACE.md have been saved. If the required work "
+                             "is complete, finish now with a short text summary. Do not add extras. "
+                             "Testing and release documentation are separate stages."})
         # Alternating paths or changing range arguments can hide a read loop.
         if all(name in ("Read", "Glob") for name, _, _ in batch):
             stalled = 0 if new_read_results(batch, seen_reads) else stalled + 1
@@ -540,11 +720,18 @@ def run(provider, model, policy, body, task):
             if any(name in ("Edit", "Write") and result == "OK" for name, _, result in batch):
                 seen_reads.clear()
         repeats = repeats + 1 if batch == previous else 1
+        if repeats == 2 and any(name in ("Edit", "Write") for name, _, _ in batch):
+            messages.append({"role": "user", "content":
+                             "The same file operations produced identical results twice. A third repetition "
+                             "will stop the session. Check the latest tool results. If the file is correct, "
+                             "move on to any missing deliverables and finish. Otherwise use a different "
+                             "correction within your permitted scope."})
         if repeats >= 3 or stalled >= 3:
             if (reviewing and stalled and remaining and policy.get("local_only")
                     and not policy.get("update") and not policy.get("question")
                     and {"Read", "Write"} <= set(policy["tools"])):
                 evidence = audit_evidence(policy, reviewer=True)
+                prefix = None
                 direct = True
                 tools = []
                 messages = [{"role": "system", "content": role_body + direct_instructions(True)},
@@ -552,6 +739,7 @@ def run(provider, model, policy, body, task):
                 continue
             if (policy["role"] == "auditor" and stalled and remaining and not writes
                     and {"Read", "Write"} <= set(policy["tools"])):
+                prefix = None
                 final_audit = True
                 messages = [{"role": "system", "content": role_body +
                              "\nThe runner has now read all evidence and will save your final answer directly. "
