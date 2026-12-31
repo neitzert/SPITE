@@ -92,3 +92,7 @@ Use `spite run TARGET --from-dir PAGES --plan` to preview. Omit --plan to start.
 ## Inspect an assisted run offline
 
 Run `spite dashboard TARGET --out summary.html` with a new filename outside both repositories. Run `spite changes TARGET --from-dir PAGES --check` with a complete snapshot to detect changes since the last passing survey. Keep its file list private. See [Assisted runs](references/assisted.md) for update checks and migration notes.
+
+## Isolation
+
+Use `spite isolation check --docker` before a run and `spite isolation report TARGET` after export. See [settings and worker checks](references/isolation.md#checking-isolation).

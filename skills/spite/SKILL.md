@@ -81,6 +81,7 @@ Resolve `scripts/spite.py` relative to this SKILL.md and invoke it with `python 
 | Q&A | `spite qa <target>` | Carries builders' questions to the reviewer and reviewed answers back |
 | Test | `spite test <target> [--fix-tests]` | Clean side: conformance tests from the spec, the test run, the provenance scan |
 | Emit | `spite emit <target> --name <NewName> --license AGPL-3.0\|Apache-2.0` | Licence, README, provenance bundle; local only |
+| Isolation | `spite isolation check --docker`, `spite isolation report TARGET` | Read [isolation controls](references/isolation.md#checking-isolation) before configuring role access or budgets |
 | Settings | `spite config <target> [--sandbox docker] [--test-cmd "..."] [--dirty-model X --clean-model Y]` | Show or change how tests are run and which model each side uses |
 | Check | `spite status <target>`, `spite scan <target>` | Show the record chain; rerun the provenance scan |
 | Verify | `spite verify <folder>` | Check a published `provenance/` folder. Needs nothing else; anyone can run it |

@@ -29,6 +29,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I keeps the script's folder off the path
 import spite_api
+import spite_isolation as isolation
+import spite_guard as guard
 import spite_optimize
 import spite_run
 import spite_roadmap
@@ -359,10 +361,11 @@ def claude_cmd():
 
 
 def session_env(ctx, side):
-    env = dict(os.environ)
-    for key in list(env):
-        if key.startswith("SPITE_") or any(key in entry.env for entry in providers.CATALOG.values()):
-            del env[key]
+    keep = {"PROGRAMFILES", "PROGRAMDATA", "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+            "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "TZ",
+            "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR", "SSL_CERT_FILE",
+            "SSL_CERT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"}
+    env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     if side in ("clean", "blind"):
         needle = posix(ctx.dirty).lower()
         for key, value in list(env.items()):
@@ -566,6 +569,8 @@ def _run_session(ctx, role, task, no_web=False, repo=None, question=None, passag
             except spite_api.SessionError:
                 die("neither configured local model is available")
             print(f"  {role}: primary unavailable, using configured local fallback {provider} {model}")
+    settings = isolation.settings(ctx, ROLES)
+    network_mode = isolation.enforce(settings, role, provider, tools)
     if provider == "ollama-native":
         mode = getattr(ctx.args, "vram_guard", None) or ("warn" if getattr(ctx.args, "tuning", None) else None)
         spite_optimize.check_memory(model, mode)
@@ -574,7 +579,7 @@ def _run_session(ctx, role, task, no_web=False, repo=None, question=None, passag
     if provider == "claude" and (getattr(ctx.args, "max_tokens", None)
                                  or getattr(ctx.args, "max_requests", None) is not None):
         die("--max-tokens and --max-requests apply only to API sessions")
-    if provider == "claude" and side == "clean" and (repo / "provenance").exists():
+    if provider == "claude":
         # Recursive vendor searches cannot filter individual matches through the guard.
         tools = [t for t in tools if t not in ("Grep", "Glob")]
     if provider != "claude":
@@ -633,17 +638,20 @@ def _run_session(ctx, role, task, no_web=False, repo=None, question=None, passag
                                  and provider == "ollama-native") else None,
                       ollama_think=mode if provider == "ollama-native" else None,
                       temperature=getattr(ctx.args, "temperature", None) if provider == "ollama-native" else None,
-                      keep_alive=getattr(ctx.args, "keep_alive", None) if provider == "ollama-native" else None,
+                      worker_limits=isolation.limits(settings["cpus"], settings["memory_mb"]),
+                      context_limit=settings["context"].get(role) if provider == "ollama-native" else None,
+                      keep_alive=settings["residency"].get(role, getattr(ctx.args, "keep_alive", None)) if provider == "ollama-native" else None,
                       correcting=correcting, session_timeout=ctx.args.timeout, passage_ids=passage_ids,
                       line_constraints=line_constraints,
                       repair=bool((role == "builder" and getattr(ctx.args, "fix", False))
                                   or (role == "tester" and getattr(ctx.args, "fix_tests", False))),
                       metrics=posix(run_dir / "requests.jsonl"),
-                      local_only=bool(ctx.cfg.get("local_only")), question=question,
+                      local_only=bool(ctx.cfg.get("local_only")) or network_mode == "local", question=question,
                       update=bool(ctx.cfg.get("update_cycle")),
                       max_requests=getattr(ctx.args, "max_requests", None) or 80,
                       max_tokens=getattr(ctx.args, "max_tokens", None))
     save_json(run_dir / "policy.json", policy)
+    policy_digest = isolation.fingerprint(settings)
     settings = {
         "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{
             "type": "command",
@@ -768,6 +776,7 @@ def _run_session(ctx, role, task, no_web=False, repo=None, question=None, passag
         "public": {
             "role": role,
             "isolation": "separate working environment; no shared history with the other side",
+            "network_policy": network_mode, "isolation_sha256": policy_digest,
             "web_access": any(t in tools for t in ("WebFetch", "WebSearch")),
             "command_execution": False,
             "could_read": spec["read_dirs"] + spec["read_files"],
@@ -2202,8 +2211,7 @@ def container_snapshot(clean, dest):
 
     def ignore(folder, names):
         return [name for name in names if name.casefold() in excluded
-                or name.casefold() in (".env", ".aws", ".ssh", ".netrc", ".npmrc", ".pypirc", ".gnupg")
-                or (name.casefold().startswith(".env.") and name.casefold() not in (".env.example", ".env.sample"))
+                or guard.sensitive(name)
                 or spite_roadmap.linked(Path(folder) / name)
                 or ((Path(folder) / name).is_file() and (Path(folder) / name).stat().st_nlink > 1)]
 
@@ -2218,15 +2226,22 @@ def sandboxed_argv(ctx, env_spec, cmdline, phase, snapshot):
             die("invalid Docker image name")
         argv = ["docker", "run", "--rm", "--cap-drop=ALL", "--security-opt=no-new-privileges", "-w", "/work", "--tmpfs", "/tmp:exec",
                 "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1"]
+        cfg = env_spec.get("limits") or isolation.settings(ctx, ROLES)
+        argv += ["--read-only"] + isolation.limits(cfg["cpus"], cfg["memory_mb"])
         for key, value in (env_spec.get("env") or {}).items():
+            if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", key) or re.search(
+                    r"KEY|PASSWORD|SECRET|TOKEN|CREDENTIAL|AUTH", key, re.I):
+                die("test sandbox environment cannot contain credential settings")
             argv += ["-e", f"{key}={value}"]
         scope = hashlib.sha256(str(ctx.clean.resolve()).encode()).hexdigest()[:20]
         deps = f"spite-deps-{scope}"
         argv += ["-v", f"{posix(snapshot)}:/work:ro"]
         if phase == "setup":  # dependencies may need the network; they go to a volume, not the repo
-            argv += ["-v", f"{deps}:/deps"]
+            argv += ["--network", cfg["setup_network"], "-v", f"{deps}:/deps"]
         else:
-            argv += ["--network", "none", "-v", f"{deps}:/deps:ro"]
+            argv += ["--network", "none"]
+            if env_spec.get("dependencies"):
+                argv += ["-v", f"{deps}:/deps:ro"]
         return argv + [env_spec["image"]] + list(cmdline)
     if env_spec["kind"] == "custom":
         return env_spec["prefix"] + list(cmdline)
@@ -2351,6 +2366,12 @@ def cmd_test(ctx):
         commit(ctx.clean, "test: black-box conformance tests from the frozen spec")
 
     env = scrubbed_env(ctx)
+    settings = isolation.settings(ctx, ROLES)
+    env_spec.update(limits=settings, dependencies=bool(cfg.get("setup_cmd")))
+    boundary = {"kind": env_spec["kind"], "network": "unknown", "isolation_sha256": isolation.fingerprint(settings)}
+    if env_spec["kind"] == "docker":
+        boundary.update(network="none", read_only=True, cpus=settings["cpus"], memory_mb=settings["memory_mb"],
+                        setup_network=settings["setup_network"] if a.setup and cfg.get("setup_cmd") else "unused")
     report_lines = []
     rc = None
     setup_failed = False
@@ -2389,7 +2410,8 @@ def cmd_test(ctx):
             script = Path(__file__).with_name("spite_acceptance.py")
             argv = ["docker", "run", "--rm", "--pull=never", "--network", "none", "--read-only",
                     "--tmpfs", "/tmp", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                    "--pids-limit", "48", "--memory", "256m", "-i", "-v", f"{posix(work)}:/work:ro",
+                    "--pids-limit", "48", "--cpus", str(min(1, settings["cpus"])),
+                    "--memory", str(min(256, settings["memory_mb"])) + "m", "-i", "-v", f"{posix(work)}:/work:ro",
                     "-w", "/work", "python:3.12-slim", "python", "-I", "-", probe]
             try:
                 run = subprocess.run(argv, input=script.read_bytes(), capture_output=True, timeout=100, env=env)
@@ -2437,7 +2459,7 @@ def cmd_test(ctx):
     write_record(ctx.clean, "test", "clean", ["spec/frozen-spec.md", "INTERFACE.md"] + test_files,
                  ["reports/test-report.txt"],
                  {"spec_sha256": frozen, "test_command": cfg["test_cmd"], "exit_code": rc,
-                  "test_environment": env_spec["description"], "sandboxed": env_spec["sandboxed"],
+                  "boundary": boundary, "test_environment": env_spec["description"], "sandboxed": env_spec["sandboxed"],
                   "requirement_coverage": cov,
                   "provenance_scan": summary, "problems": problems,
                   "failed_cases": len(re.findall(r"(?m)^(?:FAIL|ERROR): test_", "\n".join(report_lines))),
@@ -3473,6 +3495,7 @@ scripts/spite_acceptance.py
 scripts/qualify.py
 scripts/selftest_api.py
 scripts/selftest_guard.py
+scripts/selftest_isolation.py
 scripts/selftest_providers.py
 scripts/selftest_roadmap.py
 scripts/selftest_run.py
@@ -3485,6 +3508,7 @@ scripts/spite_checks.py
 scripts/spite_guard.py
 scripts/spite_hardware.py
 scripts/spite_hint.py
+scripts/spite_isolation.py
 scripts/spite_optimize.py
 scripts/spite_providers.py
 scripts/spite_roadmap.py
@@ -3753,6 +3777,7 @@ def main(argv=None):
     ap.add_argument("--tuning", help="use measured native Ollama contexts for the matching local model")
     sub = ap.add_subparsers(dest="cmd", required=True)
     spite_optimize.register(sub)
+    isolation.register(sub, sys.modules[__name__])
 
     def add(name, fn, help_):
         p = sub.add_parser(name, help=help_)

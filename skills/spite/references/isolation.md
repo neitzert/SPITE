@@ -68,7 +68,7 @@ Rerun these checks after a Claude Code upgrade. The restricted mode and the hook
 
 **What the builder already knew.** SPITE controls what a build session can reach while it works. It cannot control what the model behind that session learned before. A language model may have read the target's public site, documentation or open-source clients in training. The mitigations are the clean repo's neutral codename, a spec that never names the target, a different model on each side when the operator sets one, role instructions not to draw on any known product, and the blind test, which refuses a spec that a reader can trace to the target. The blind test asks one reader once, and its answer varies from run to run: a pass means that reader did not recognise the product, not that the builders cannot. None of this is proof. The provenance file says so in plain words, and you should too.
 
-**The sandbox is the operator's container runtime.** The test run is as isolated as that container is. It mounts the clean repo read-only and has no network, so build-side code cannot read the dirty repo or send anything out, and cannot alter the repo it is judged in. It does not defend against a flaw in the container runtime itself, and with `--unsandboxed` there is no protection at all: the code runs with the operator's file access and could read the dirty repo and print it into the test report, which the builder reads in a fix round.
+**The sandbox is the operator's container runtime.** The test run is as isolated as that container is. It mounts a filtered product snapshot read-only and has no network, so build-side code cannot read the dirty repo or send anything out, and cannot alter the repo it is judged in. It does not defend against a flaw in the container runtime itself, and with `--unsandboxed` there is no protection at all: the code runs with the operator's file access and could read the dirty repo and print it into the test report, which the builder reads in a fix round.
 
 **Interactive sessions are weaker than runner sessions.** `spite init` installs the guard and deny rules in the clean repo's `.claude/` so that opening Claude Code there by hand is also confined. But an interactive session loads the user's own instructions, memory and plugins, which the runner's sessions do not. Use interactive sessions for looking, and the runner for anything that goes on the record.
 
@@ -89,3 +89,27 @@ Rerun these checks after a Claude Code upgrade. The restricted mode and the hook
 - Turn on signed commits and pushing after each step. For a release that may be contested, add a timestamp from an independent service over the freeze and release commits; that is not built in.
 - Use a different model, or a different vendor's model, for the clean side than for the dirty side.
 - Have a person read the reviewed spec before every freeze and the full diff before every publish. The runner stops at both points for that reason.
+
+## Checking isolation
+
+Run `spite isolation check` for a disposable offline test. Add `--docker` to check a locally installed Python image with a random marker, read-only mounts, no external interface and no inherited test credentials. The default image is `python:3.12-slim`. Use a trusted image. The probe never pulls one.
+
+```sh
+spite isolation certify --matrix --out adapters.html
+spite isolation certify --provider ollama-native --model MODEL --live --docker
+spite isolation recommend
+spite isolation configure TARGET --network builder=local --network survey=provider
+spite isolation configure TARGET --cpus 1 --memory-mb 1024 --min-free-vram 512
+spite isolation configure TARGET --context builder=32768 --residency builder=60
+spite isolation report TARGET --out evidence.html
+```
+
+The matrix checks each adapter's credential selection and shared guard with synthetic files. It makes no inference requests. Live certification sends a synthetic tool challenge to the selected API or container worker and may incur costs. Claude Code supports the offline check only. Container workers require operator-provided images. A passing probe covers only the listed checks. Host CLIs can access their own account files. Provider retention, image behavior and network egress outside the test container remain operator concerns.
+
+Role settings are private to the target. Local requires installed Ollama and disables web tools. Provider allows the configured endpoint and disables web tools. Web permits research tools for survey and scout only, subject to the selected adapter and other restrictions. These are runner permissions. Use a host firewall for transport restrictions. Configure roles before starting. Resuming after policy changes requires restoring the original settings.
+
+Docker tests and CLI workers default to one CPU, 1024 MiB and 128 processes. Setup has no network unless explicitly enabled with `--setup-network bridge`. Dependencies persist in a workspace-specific volume when setup is configured. Tests have no network even after online setup. Never put secrets in product files, image settings or setup output. Snapshots exclude recognized credential paths, links, version history and release evidence. Custom prefixes and direct execution are outside the Docker guarantee.
+
+Recommendations use hardware inventory without loading models or changing settings. The optional NVIDIA free-memory threshold checks current availability before local sessions. It does not reserve memory. Native Ollama residency is in seconds (0 to 3600). A context ceiling requires a matching measured tuning profile. If the prompt and output reserve cannot fit a measured size within the ceiling, the session stops. Use the existing GPU slot for cooperative scheduling.
+
+Reports require a completed export. They compare both record chains and the frozen input with current evidence, check recorded Docker runs and policy continuity, and verify the exported bundle. Older runs without evidence fail this check. Use `--json` for stdout or choose a new .json or .html file outside the repositories. Reports cannot prove the truth of self-reported history or detect a coordinated rewrite of all copies. Keep independent signed copies for that purpose.

@@ -73,6 +73,29 @@ def listed(relpath, files):
     return canon(relpath) in {canon(f) for f in files}
 
 
+def sensitive(name):
+    name = name.casefold()
+    return (name in {".env", ".aws", ".ssh", ".netrc", "_netrc", ".npmrc", ".pypirc", ".gnupg",
+                     ".kube", ".docker", ".git-credentials", ".azure", ".config", ".secrets",
+                     "credentials.json", "id_rsa", "id_ed25519"}
+            or name.startswith(".env.") and name not in {".env.example", ".env.sample"}
+            or name.endswith((".p12", ".pfx", ".key")))
+
+
+def private_path(path, root):
+    name = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
+    current = root
+    for part in name.split(os.sep):
+        current = os.path.join(current, part)
+        if sensitive(part) or os.path.islink(current):
+            return True
+        if os.path.exists(current):
+            meta = os.lstat(current)
+            if getattr(meta, "st_file_attributes", 0) & 0x400 or (os.path.isfile(current) and meta.st_nlink > 1):
+                return True
+    return False
+
+
 def static_prefix(pattern):
     """Directory part of a glob pattern before its first wildcard."""
     parts = []
@@ -152,7 +175,7 @@ def decide(policy, root, call):
         if not inside(base, root):
             return False, "search base is outside this repo", str(base)
         r = rel(base, root)
-        if under(r, deny_dirs):
+        if private_path(base, root) or under(r, deny_dirs):
             return False, f"{r} is closed to every role", r
         if os.path.isfile(base):
             ok = under(r, dirs) or listed(r, files)
@@ -173,7 +196,7 @@ def decide(policy, root, call):
     if not inside(target, root):
         return False, "path is outside this repo; this session is confined to it", str(target)
     r = rel(target, root)
-    if under(r, deny_dirs):
+    if private_path(target, root) or under(r, deny_dirs):
         return False, f"{r} is closed to every role", r
     if writing and under(r, policy.get("write_deny_dirs", [])):
         return False, f"{r} is read-only for the {policy.get('role')} role", r

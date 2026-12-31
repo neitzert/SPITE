@@ -80,6 +80,14 @@ def verified(data, case, elapsed, root):
         last = max((json.loads(p.read_text(encoding="utf-8")) for p in tests), key=lambda r: r["seq"])
         if last["result"] != "pass" or last["checks"].get("synthetic_check") != "pass":
             return False
+        target = "demo" if case == "habits" else "quillmetric"
+        try:
+            ctx = spite.Ctx(argparse.Namespace(root=str(root), target=target))
+            checks = spite.isolation.workspace(ctx, spite)
+            atomic(root / "isolation.json", checks)
+            return bool(checks) and all(checks.values())
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit):
+            return False
     return spite.sc.verify_bundle(root / product / "provenance")[0]
 
 

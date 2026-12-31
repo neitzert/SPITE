@@ -677,6 +677,12 @@ def run(provider, model, policy, body, task):
             base = url.split("/api/")[0]
             tuning = spite_optimize.read_profile(profile, spite_optimize.fingerprint(base, model))
             context = spite_optimize.resident_context(base, model, tuning)
+    cap = policy.get("context_limit")
+    if cap is not None:
+        if not tuning or tuning["recommended"] > cap:
+            raise ValueError("role context limit requires a matching measured profile within budget")
+        if context > cap:
+            context = 0
     role_body = body
     passages = policy.get("passage_ids")
     pending_ids, accepted = passages, {}
@@ -852,12 +858,16 @@ def run(provider, model, policy, body, task):
             payload["_think"] = policy["ollama_think"]
         if provider == "ollama-native" and policy.get("temperature") is not None:
             payload["_temperature"] = policy["temperature"]
+        if provider in ("opencode", "codex") and policy.get("worker_limits"):
+            payload["_worker_limits"] = policy["worker_limits"]
         if provider == "ollama-native" and policy.get("keep_alive") is not None:
             payload["_keep_alive"] = policy["keep_alive"]
         if tuning:
             try:
                 payload["messages"] = spite_optimize.compact(messages)
                 context = spite_optimize.context_for(tuning, payload, context, prefix)
+                if cap is not None and context > cap:
+                    raise ValueError("measured context exceeds the role budget")
             except ValueError as exc:
                 raise SessionError(str(exc)) from exc
             payload["_context"] = context

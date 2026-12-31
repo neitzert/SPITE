@@ -283,6 +283,8 @@ def worker_turn(worker, payload, timeout):
     cmd = ["docker", "run", "--name", name, "--rm", "-i", "--pull=never", "--read-only", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,size=128m",
            "--user", "65534:65534", "--workdir", "/tmp", "-e", "HOME=/tmp"]
+    payload = payload.copy()
+    cmd += payload.pop("_worker_limits", ["--cpus", "1", "--memory", "1024m", "--pids-limit", "128"])
     if worker == "opencode":
         cmd += ["--entrypoint", "opencode", image, "run", "--standalone", "--model", payload["model"]]
     else:

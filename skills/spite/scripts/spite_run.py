@@ -158,7 +158,8 @@ def identity(ctx, api):
         if provider in ("codex", "opencode"):
             location += os.environ.get("SPITE_" + provider.upper() + "_IMAGE", "")
         routes[role] = [provider, model, hashlib.sha256(location.encode()).hexdigest()]
-    return {"routes": routes, "fallbacks": ctx.cfg.get("fallbacks", {}), "local_only": bool(ctx.cfg.get("local_only")), "clean": str(ctx.clean)}
+    return {"isolation": api.isolation.fingerprint(api.isolation.settings(ctx, api.ROLES)),
+            "routes": routes, "fallbacks": ctx.cfg.get("fallbacks", {}), "local_only": bool(ctx.cfg.get("local_only")), "clean": str(ctx.clean)}
 
 
 def assisted(ctx, api):

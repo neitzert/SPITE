@@ -1,4 +1,4 @@
-# SPITE 0.4.0
+# SPITE 0.5.0
 
 [Assisted runs and local optimization](skills/spite/references/assisted.md) covers planning, checkpoints, local performance calibration and qualification. Use `spite run TARGET --plan` to inspect routing before starting. Use `spite changes TARGET --from-dir PAGES` to compare saved inputs and `spite dashboard TARGET --out summary.html` to inspect completed stages offline. You choose the provider for each role. The local models used for qualification are optional.
 
@@ -37,13 +37,27 @@ A repository on your machine, ready for you to publish, containing:
 - a licence you chose (AGPL-3.0 or Apache-2.0) and a new name with no reference to the original
 - `PROVENANCE.md` and a `provenance/` folder: the list of sources with dates, the frozen specification and its hash, a hash-chained record of every step on both sides, and `verify.py`, which anyone can run to confirm the records are complete and unaltered
 
-## Qualification
+## Isolation in 0.5
+
+Run `spite isolation check --docker` to test a clean snapshot with synthetic credentials and research markers. Run `spite isolation certify --matrix` for offline adapter checks. For an explicit live challenge, select a provider and model with `--live`.
+
+Use `spite isolation recommend` to see suggested resource limits. Configure role network rules, measured Ollama context ceilings and residency before starting a target. Docker setup is offline by default. See [isolation settings and limitations](skills/spite/references/isolation.md#checking-isolation) before enabling network access.
+
+After export, run `spite isolation report TARGET --out evidence.html` outside the repositories. This checks the recorded policy and compares the exported record set to the workspace. A custom sandbox, direct execution or missing historical evidence cannot pass as a Docker run.
+
+### 0.5.0 qualification
+
+Three fresh habits runs and five fresh word-count runs passed with local Ollama and Docker on Windows. The habits runs took 271 to 305 seconds and each used two automatic implementation repairs. Word count took 98 to 117 seconds. Each export passed independent verification and all ten workspace checks. These timings are slower than the original 0.4 series. In a separate same-day comparison, 0.5 took 248 and 97 seconds versus 240 and 108 seconds for 0.4.0. A single pair cannot establish performance parity.
+
+The habits runs generated a median of 20,380 tokens in each series. Median decoding time rose from 86 to 149 seconds. Time outside model sessions fell from 51 to 50 seconds. Local inference speed varied across runs. All 14 adapters passed offline policy checks. Only native Ollama was live-certified.
+
+## 0.4.0 qualification
 
 On one local Ollama configuration, three consecutive habits runs finished in 218 to 224 seconds each. Five consecutive word-count runs took 95 to 96 seconds each, rounded to the nearest second. Each habits run used two automatic implementation repairs. All eight exports passed separate provenance verification. These results cover the bundled synthetic cases. Review real projects before publishing them.
 
 ## Install
 
-Download [spite.skill for 0.4.0](https://github.com/neitzert/SPITE/releases/download/v0.4.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v0.4.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
+Download [spite.skill for 0.5.0](https://github.com/neitzert/SPITE/releases/download/v0.5.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v0.5.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
 
 **In Codex.** Copy `skills/spite` to `~/.agents/skills/spite`, start a new session and type `$spite help`. Codex coordinates the steps. Select a role provider separately.
 
@@ -146,11 +160,11 @@ Those limits are the point. A clone made by cutting them is not a clean-room bui
 | Windows 11, Git for Windows, Python 3.12, Docker Desktop | Whole runs of the demo, an update of it, and both self-tests. SPITE was built here. |
 | Ubuntu 24.04, Python 3.12, Docker 29 | A whole run of the demo from a fresh copy of this repository, start to verified release, and both self-tests. |
 
-macOS has not been tried. If you run it there and something breaks, `doctor` and the two self-tests below are the place to start.
+macOS has not been tried. If you run it there and something breaks, `doctor` and the self-tests below are the place to start.
 
 ## Working on SPITE
 
-Three self-tests need no model sessions and cost nothing. Set `SPITE_TEST_DOCKER=1` for the API suite to also run an initial release and an update with scripted responses, Docker and provenance verification. Each gate has a planted failure it must catch.
+The self-tests below need no model sessions. Set `SPITE_TEST_DOCKER=1` for the isolation, roadmap and API suites to exercise Docker and run an initial release and an update with scripted responses, Docker and provenance verification. Each gate has a planted failure it must catch.
 
 ```
 python -I skills/spite/scripts/selftest_guard.py skills/spite/scripts/spite_guard.py
@@ -158,6 +172,8 @@ python -I skills/spite/scripts/selftest_runner.py
 python -I skills/spite/scripts/selftest_api.py
 python -I skills/spite/scripts/selftest_providers.py
 python -I skills/spite/scripts/selftest_run.py
+python -I skills/spite/scripts/selftest_roadmap.py
+python -I skills/spite/scripts/selftest_isolation.py
 ```
 
 `claude plugin validate .` checks the plugin and marketplace files.

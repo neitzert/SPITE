@@ -34,13 +34,29 @@ Version 0.4.0 includes the work below. The numbers identify planning milestones 
 
 One local Ollama configuration passed three consecutive habits runs and five consecutive word-count runs under 15 minutes each. Each export passed independent verification. The tests used saved synthetic pages, Docker isolation and automatic repairs. The results apply to the tested configuration.
 
+## 0.5.x isolation and local resources
+
+Version 0.5.0 combines all ten planned isolation work items. The numbers below identify work items within this release. The local Ollama and Docker series passed three habits cases and five word-count cases with independent verification and isolation reports.
+
+| Scope | Acceptance check |
+| --- | --- |
+| 0.5.0 sandbox | Probe a read-only Docker snapshot with synthetic files. Distinguish custom and direct runs. |
+| 0.5.1 credentials | Filter inherited variables and select only the configured adapter's credentials. |
+| 0.5.2 filesystem | Exclude linked files, private settings and prior releases from snapshots. |
+| 0.5.3 network | Enforce role permissions, offline tests and opt-in setup networking. |
+| 0.5.4 context | Keep role sessions separate. Pin policy across resumes and bound measured native Ollama contexts. |
+| 0.5.5 workers | Separate offline adapter checks from opt-in live tool exercises. |
+| 0.5.6 evidence | Compare both record chains, cross-links, frozen input and exported records. |
+| 0.5.7 reporting | Provide offline HTML and JSON summaries without workspace content. |
+| 0.5.8 regression | Test planted credentials, research markers, changed inputs and invalid policies. |
+| 0.5.9 qualification | Repeat the 0.4 synthetic series, verify every isolation report, compare timings and reproduce the package. |
+
 ## Follow-up work
 
 The release includes Docker boundary checks, saved-input comparison, update coverage checks, offline dashboards, release-chain verification and deterministic packaging. Custom sandbox isolation depends on the operator. Additional platform and CLI worker tests remain open.
 
 | Milestone | Test for completion |
 | --- | --- |
-| 0.5 Isolation | Run boundary tests against each supported sandbox. Confirm that neither credentials nor research files appear in a clean build. |
 | 0.6 Continuous updates | Detect changes in approved inputs, recheck affected requirements and retain a verifiable history across two releases. |
 | 0.7 Local dashboard | Show progress, failures, timings and costs when available. Exclude source excerpts and credentials from exported summaries. |
 | 1.0 Stable release | Test migrations, recovery, reproducible packaging and independent provenance verification on supported platforms. |
