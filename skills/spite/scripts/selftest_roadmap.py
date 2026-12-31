@@ -321,6 +321,9 @@ updates.record_start(ctx,spite,{"update_cycle":{}},{"previous_release_record_sha
                               timeout=30)
         self.assertEqual(proc.returncode, 73)
         fields = {"previous_release_record_sha256": "prior"}
+        for stage in ("survey", "partition", "review", "freeze", "build", "test", "emit"):
+            with self.subTest(stage=stage), self.assertRaisesRegex(SystemExit, "Repeat the original update"):
+                updates.require_stage(self.ctx, spite, stage)
         with self.assertRaises(SystemExit):
             updates.record_start(self.ctx, spite, {"update_cycle": {}}, dict(fields, snapshot_sha256="drift"))
         updates.record_start(self.ctx, spite, {"update_cycle": {}}, fields)

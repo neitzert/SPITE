@@ -163,6 +163,7 @@ def identity(ctx, api):
 
 
 def assisted(ctx, api):
+    api.updates.require_started(ctx, api)
     a = ctx.args
     path = ctx.state / "run.json"
     flag = ctx.state / "control.json"

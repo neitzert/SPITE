@@ -137,7 +137,7 @@ The original `spite update TARGET` workflow remains available for manual or live
 
 Use one writer per workspace. The runner serializes survey and update commands. A process exit releases the lock. When an approved update is interrupted, inspect `spite status TARGET` first.
 
-- During opening, repeat the same update command if no cycle is active. The runner can reuse a matching start record written before the configuration change. It refuses to attach a different approval.
+- If opening stopped after writing the start record, repeat the original update command with the same inputs and approval. The runner blocks survey, later stages and assisted runs until the cycle configuration has been restored. The runner can reuse a matching start record written before the configuration change. It refuses to attach a different approval.
 - During a directory replacement, retry the same survey with the approved pages. You can also run `spite update TARGET --recover` to restore the prior directory or validate an already installed replacement before retrying. Do not edit the journal or remove the archive. A changed or missing recovery copy requires inspection.
 - After the clean release commit, if the cycle still appears open, run `spite update TARGET --recover`. It checks the clean working tree, prior release link and exported record before closing the cycle. No model executes during this command.
 - An older workspace without a journal cannot establish which directory move was interrupted. Compare the archived survey with its recorded digests and restore from a trusted copy before continuing. Recovery never guesses which archive to use.

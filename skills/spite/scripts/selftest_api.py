@@ -1451,7 +1451,16 @@ class Count(unittest.TestCase):
                     run(*args, "--expect", plan["approval"])
                 self.assertEqual(config.read_bytes(), before)
                 observations.write_bytes(previous)
+                with patch.object(spite.updates, "atomic", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                    run(*args, "--expect", plan["approval"])
+                self.assertEqual(config.read_bytes(), before)
+                with self.assertRaisesRegex(SystemExit, "Repeat the original update"):
+                    run("survey", "demo", "--from-dir", str(pages))
+                with self.assertRaisesRegex(SystemExit, "Repeat the original update"):
+                    run("run", "demo", "--plan")
+                self.assertTrue((dirty / "survey/raw/retired.md").is_file())
                 run(*args, "--expect", plan["approval"])
+                self.assertEqual(len(spite.records_of(dirty, "update-start")), 1)
                 (pages / "new.md").write_text("Changed after approval")
                 with self.assertRaises(SystemExit):
                     run("survey", "demo", "--from-dir", str(pages))
@@ -1521,6 +1530,8 @@ class Count(unittest.TestCase):
             else:
                 run(*emit_args)
             self.assertEqual(spite.latest_record(clean, "emit")["checks"]["update_number"], 2)
+            ctx = spite.Ctx(argparse.Namespace(root=root, target="demo"))
+            self.assertFalse(spite.updates.interrupted_start(ctx, spite))
         self.assertFalse(self.server.steps)
         self.assertTrue(spite.latest_record(clean, "test")["checks"]["sandboxed"])
         ok, info = spite.sc.verify_bundle(clean / "provenance")

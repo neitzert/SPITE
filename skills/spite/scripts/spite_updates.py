@@ -262,9 +262,29 @@ def install(ctx, expected, header):
         marker.unlink()
 
 
+def interrupted_start(ctx, api):
+    """Match durable update intent to a completed release when no cycle is open."""
+    if api.update_cycle(ctx):
+        return False
+    start = api.latest_record(ctx.dirty, "update-start")
+    if not start:
+        return False
+    prior = start["checks"].get("previous_release_record_sha256")
+    number = start["checks"].get("update_number")
+    return not (prior and number and any(
+        row["result"] == "pass" and row["checks"].get("previous_release_record_sha256") == prior
+        and row["checks"].get("update_number") == number for row in api.records_of(ctx.clean, "emit")))
+
+
+def require_started(ctx, api):
+    if interrupted_start(ctx, api):
+        raise SystemExit("Update opening was interrupted. Repeat the original update command with the same inputs.")
+
+
 def require_stage(ctx, api, stage):
     cycle = api.update_cycle(ctx)
     if not cycle:
+        require_started(ctx, api)
         return None
     start = api.latest_record(ctx.dirty, "update-start")
     if not start or start["checks"].get("update_number") != cycle["number"]:
