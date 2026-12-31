@@ -93,6 +93,8 @@ Use `spite run TARGET --from-dir PAGES --plan` to preview. Omit --plan to start.
 
 ## Inspect an assisted run offline
 
+Preview a private workspace copy with `spite --root ORIGINAL migrate TARGET --to COPY --plan`. Omit `--plan` to create the copy. Use `--check-rollback` to verify the original checkpoint before switching back. See [Copy a workspace](references/assisted.md#copy-a-workspace).
+
 Use `spite dashboard TARGET --out summary.html` or `--out summary.json` for release history, next steps, isolation checks and run metrics. Choose a new file outside both repositories and the target state directory. Run `spite changes TARGET --from-dir PAGES --check` with a complete snapshot to detect changes since the last passing survey. Keep its file list private. See [Assisted runs](references/assisted.md) for update checks and migration notes.
 
 ## Isolation

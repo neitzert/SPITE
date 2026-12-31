@@ -573,6 +573,86 @@ updates.record_start(ctx,spite,{"update_cycle":{}},{"previous_release_record_sha
             cli("resume", "legacy")
         self.assertEqual(before, path.read_bytes())
 
+    def test_workspace_migration(self):
+        source, dest = self.root / "source", self.root / "copy"
+        source.mkdir()
+
+        def cli(*args):
+            spite.main(["--root", str(source), *args])
+
+        cli("--provider", "ollama-native", "--model", "offline", "demo", "legacy", "--local-only")
+        cli("run", "legacy")
+        dirty = source / "spite-legacy-dirty"
+        settings = dirty / "spite.json"
+        cfg = json.loads(settings.read_bytes())
+        cfg.update(auto_push=True, dirty_backup={"branch": "old"})
+        spite.save_json(settings, cfg)
+        spite.commit(dirty, "old settings")
+        blocked = ".git/spite-closed-destinations"
+        (dirty / blocked).write_text("example/product\n")
+        state = source / ".spite/legacy/run.json"
+        old = json.loads(state.read_bytes())
+        old["identity"].pop("fallbacks")
+        old["status"] = "running"
+        old["options"]["from_dir"] = str(source / "pages")
+        spite.save_json(state, old)
+        before = state.read_bytes()
+        args = ("migrate", "legacy", "--to", str(dest))
+        with patch.object(spite, "anchor") as anchor:
+            cli(*args, "--plan")
+            self.assertFalse(dest.exists())
+            with patch.object(spite.spite_migrate, "copy_repo", side_effect=OSError):
+                with self.assertRaises(SystemExit):
+                    cli(*args)
+            self.assertFalse(dest.exists())
+            self.assertEqual(state.read_bytes(), before)
+            cli(*args)
+            cli(*args, "--check-rollback")
+            anchor.assert_not_called()
+        migrated = json.loads((dest / ".spite/legacy/run.json").read_bytes())
+        self.assertNotIn("from_dir", migrated["options"])
+        self.assertEqual(migrated["identity"]["fallbacks"], {})
+        self.assertEqual(migrated["events"], old["events"])
+        self.assertFalse(json.loads((dest / dirty.name / "spite.json").read_bytes())["auto_push"])
+        self.assertTrue((dest / dirty.name / ".git/hooks/pre-push").exists())
+        self.assertIn("example/product", (dest / dirty.name / blocked).read_text().splitlines())
+        for name in (dirty.name, cfg["clean_dir"]):
+            self.assertFalse(spite.git(dest / name, "remote", check=True).stdout)
+            for record in (source / name / "records").glob("*.json"):
+                self.assertEqual(record.read_bytes(), (dest / record.relative_to(source)).read_bytes())
+        with self.assertRaises(SystemExit):
+            cli(*args)
+        with self.assertRaises(SystemExit):
+            spite.main(["--root", str(dest), "resume", "legacy"])
+        spite.main(["--root", str(dest), "resume", "legacy", "--recover"])
+        self.assertEqual(state.read_bytes(), before)
+        cli(*args, "--check-rollback")
+        state.write_bytes(before + b" ")
+        with self.assertRaisesRegex(SystemExit, "differs"):
+            cli(*args, "--check-rollback")
+
+    def test_migration_refusals(self):
+        source, dest = self.root / "original", self.root / "next"
+        source.mkdir()
+        spite.main(["--root", str(source), "demo", "legacy"])
+        args = ["--root", str(source), "migrate", "legacy", "--to"]
+        with self.assertRaisesRegex(SystemExit, "outside"):
+            spite.main(args + [str(source / "inside")])
+        dirty = source / "spite-legacy-dirty"
+        state = source / ".spite/legacy/run.json"
+        spite.save_json(state, {"schema": 999})
+        with self.assertRaisesRegex(SystemExit, "Unsupported assisted"):
+            spite.main(args + [str(dest)])
+        state.unlink()
+        file = next((dirty / "records").glob("*.json"))
+        file.write_text("invalid")
+        with self.assertRaisesRegex(SystemExit, "uncommitted"):
+            spite.main(args + [str(dest)])
+        spite.commit(dirty, "bad record")
+        with self.assertRaises(SystemExit):
+            spite.main(args + [str(dest)])
+        self.assertFalse(dest.exists())
+
     def test_reproducible_package(self):
         source = self.root / "spite"
         shutil.copytree(spite.SKILL_DIR, source)

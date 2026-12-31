@@ -33,6 +33,7 @@ import spite_isolation as isolation
 import spite_guard as guard
 import spite_optimize
 import spite_run
+import spite_migrate
 import spite_updates as updates
 import spite_roadmap
 import spite_providers as providers
@@ -859,6 +860,34 @@ def install_agents(repo, roles):
         shutil.copyfile(AGENTS / f"spite-{role}.md", dest / f"spite-{role}.md")
 
 
+def install_local_tools(dirty, clean):
+    install_agents(dirty, ["survey", "partition", "reviewer"])
+    save_json(dirty / ".claude" / "settings.json", {"attribution": False})
+
+    install_agents(clean, ["builder", "tester", "emit"])
+    hooks = clean / ".claude" / "hooks"
+    hooks.mkdir(parents=True)
+    shutil.copyfile(GUARD, hooks / "spite_guard.py")
+    save_json(hooks / "policy.json", {
+        "role": "clean-side", "root": ".",
+        "tools": ["Read", "Write", "Edit", "Glob", "Grep", "Agent", "Task", "TodoWrite"],
+        "read_dirs": ["."], "read_files": [], "write_dirs": ["."], "write_files": [],
+        "write_deny_dirs": ["spec", "provenance", "LICENSE", "PROVENANCE.md"],
+        "deny_dirs": ALWAYS_DENY + RELEASE_FILES,
+        "spec_lock": {"path": "spec/frozen-spec.md", "sha256_file": "spec/frozen-spec.sha256"},
+        "log": ".spite/audit-interactive.jsonl",
+    })
+    py = posix(sys.executable)
+    save_json(clean / ".claude" / "settings.json", {
+        "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{
+            "type": "command",
+            "command": f'"{py}" -I "$CLAUDE_PROJECT_DIR/.claude/hooks/spite_guard.py" "$CLAUDE_PROJECT_DIR/.claude/hooks/policy.json"',
+        }]}]},
+        "permissions": {"deny": ["WebFetch", "WebSearch", "Bash", "PowerShell"]},
+        "attribution": False, "autoMemoryEnabled": False,
+    })
+
+
 def cmd_init(ctx):
     a = ctx.args
     marks = [m for m in ([a.name or ctx.target] + (a.mark or [])) if m]
@@ -904,9 +933,6 @@ def cmd_init(ctx):
     with open(dirty / "survey" / "sources.csv", "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh, lineterminator="\n").writerow(SOURCES_HEADER)
     (dirty / ".gitignore").write_text("__pycache__/\n", encoding="utf-8", newline="\n")
-    install_agents(dirty, ["survey", "partition", "reviewer"])
-    save_json(dirty / ".claude" / "settings.json", {"attribution": False})
-
     for d in ("spec", "tests", "qa/questions", "qa/answers", "records", "reports"):
         (clean / d).mkdir(parents=True)
     save_json(clean / "spite.json", {
@@ -920,28 +946,7 @@ def cmd_init(ctx):
         "records/** -text\nspec/** -text\n", encoding="utf-8", newline="\n")
     (clean / ".gitattributes").write_text(
         "records/** -text\nspec/frozen-spec.md -text\nspec/frozen-delta.md -text\nprovenance/** -text\n", encoding="utf-8", newline="\n")
-    install_agents(clean, ["builder", "tester", "emit"])
-    hooks = clean / ".claude" / "hooks"
-    hooks.mkdir(parents=True)
-    shutil.copyfile(GUARD, hooks / "spite_guard.py")
-    save_json(hooks / "policy.json", {
-        "role": "clean-side", "root": ".",
-        "tools": ["Read", "Write", "Edit", "Glob", "Grep", "Agent", "Task", "TodoWrite"],
-        "read_dirs": ["."], "read_files": [], "write_dirs": ["."], "write_files": [],
-        "write_deny_dirs": ["spec", "provenance", "LICENSE", "PROVENANCE.md"],
-        "deny_dirs": ALWAYS_DENY + RELEASE_FILES,
-        "spec_lock": {"path": "spec/frozen-spec.md", "sha256_file": "spec/frozen-spec.sha256"},
-        "log": ".spite/audit-interactive.jsonl",
-    })
-    py = posix(sys.executable)
-    save_json(clean / ".claude" / "settings.json", {
-        "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{
-            "type": "command",
-            "command": f'"{py}" -I "$CLAUDE_PROJECT_DIR/.claude/hooks/spite_guard.py" "$CLAUDE_PROJECT_DIR/.claude/hooks/policy.json"',
-        }]}]},
-        "permissions": {"deny": ["WebFetch", "WebSearch", "Bash", "PowerShell"]},
-        "attribution": False, "autoMemoryEnabled": False,
-    })
+    install_local_tools(dirty, clean)
     for repo in (dirty, clean):
         if shutil.which("git"):
             git(repo, "init", "-q", "-b", "main")
@@ -3633,6 +3638,7 @@ scripts/spite_optimize.py
 scripts/spite_providers.py
 scripts/spite_roadmap.py
 scripts/spite_run.py
+scripts/spite_migrate.py
 scripts/spite_updates.py""".splitlines()
 
 
@@ -3906,6 +3912,7 @@ def main(argv=None):
         p.set_defaults(fn=fn)
         return p
 
+    spite_migrate.register(add, sys.modules[__name__])
     spite_run.register(add, sys.modules[__name__])
     spite_roadmap.register(add, sys.modules[__name__])
     p = add("init", cmd_init, "create the dirty and clean repos for a target")
@@ -4091,7 +4098,7 @@ def main(argv=None):
         else:
             args.fn(ctx)
     finally:
-        if args.cmd not in ("run", "resume", "pause", "cancel", "metrics", "backup", "status", "dashboard", "diagnose", "remote", "demo", "init", "scout") and getattr(args, "role", None) != "scout" and not getattr(args, "preview", False):
+        if args.cmd not in ("run", "resume", "pause", "cancel", "metrics", "backup", "status", "dashboard", "migrate", "diagnose", "remote", "demo", "init", "scout") and getattr(args, "role", None) != "scout" and not getattr(args, "preview", False):
             ctx._cfg = None
             anchor(ctx)
 

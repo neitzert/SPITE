@@ -169,6 +169,34 @@ The product working tree is checked separately from recorded evidence. A modifie
 
 The assisted section describes the last recorded run. A manual workflow can have a release without assisted stages. Cost is unknown unless every session reports a USD amount. Regenerate to refresh. Exporting runs no model, starts no server and never triggers automatic backup. Free text, project paths, source excerpts, model names and credentials are omitted. Review timing and usage data before sharing.
 
+## Copy a workspace
+
+Use trusted local workspaces only. Stop running jobs first. Keep both roots private because the copy includes research and Git history. Choose a new sibling directory with an existing parent. Run the commands from the new SPITE installation.
+
+```sh
+spite --root ORIGINAL migrate TARGET --to COPY --plan
+spite --root ORIGINAL migrate TARGET --to COPY
+spite --root COPY status TARGET
+spite --root COPY dashboard TARGET --out summary.html
+```
+
+The plan checks both Git working trees, record chains, cross-links, saved controller state and any release export. Resolve uncommitted changes first. Finish interrupted update startup or survey replacement in the original. Migration requires standalone Git repositories and ordinary tracked files. Linked files, submodules, unknown run schemas and existing destinations stop the copy.
+
+The copy includes the histories reachable from each current commit, the exact tracked file bytes and the target's isolation, control and assisted-run state. Both repositories live under COPY, including products previously stored under a separate root. If needed, a new research commit records the relocated path and disabled backups. The runner reinstalls its own local tools and research push guard. It keeps blocked destinations, removes remotes, and disables automatic pushes. Other branches, tags, ignored files, session logs, local Git configuration and Docker volumes stay behind.
+
+Check `config TARGET --effective` on the copy. A schema 1 run retains its route and isolation checks. Saved input and tuning paths are cleared, so supply them again as needed. For an interrupted assisted stage, inspect the repositories and use `spite --root COPY resume TARGET --recover`. The runner chooses the next stage from recorded gates. It cannot restore a model conversation or resolve uncommitted work. Freeze and emit remain operator decisions.
+
+### Roll back a migration
+
+Stop work on the copy. Verify that the original commits, tracked files and controller state still match the migration checkpoint.
+
+```sh
+spite --root ORIGINAL migrate TARGET --to COPY --check-rollback
+spite --root ORIGINAL status TARGET
+```
+
+Select ORIGINAL as the root for subsequent work. Switching roots leaves changes in COPY intact. If verification fails, inspect the differences before choosing a root. The checkpoint detects changes and is stored locally in the copy. It cannot authenticate an untrusted workspace.
+
 ## Sandbox and package migration
 
 Docker tests use a filtered snapshot, dropped capabilities, no new privileges and a workspace-specific dependency volume. If your project uses a setup command, rerun `spite test TARGET --setup` after upgrading or moving the workspace. Setup can use the network. Test launches inherit a limited host environment. Keep secrets out of the clean tree and explicit sandbox settings. Custom wrappers must supply their own isolation. Unsandboxed execution can access host files.

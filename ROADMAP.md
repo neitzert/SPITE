@@ -78,13 +78,18 @@ Version 0.7.0 combines release history, update state, next action, product worki
 
 Version 0.7.0 passed both live update trials and eight consecutive fresh builds using local Ollama and Docker. All twelve exports verified independently. Both dashboard formats matched the evidence for all ten workspaces.
 
+## 0.8 migration and recovery
+
+Version 0.8.0 adds copy-only migration and a read-only rollback check. It retains the two current Git histories, verifies recorded evidence and rebuilds local guards without carrying remotes or automatic pushes into the new root. Operators can return to the original root without deleting the copy.
+
+The extracted archive migrated 40 single-release and six linked-release synthetic workspaces. Controller interruption tests cover survey, partition, review, build and test. Freeze and emit remain explicit operator decisions. A live upgrade from a 0.7 workspace produced a second verified release in the copy and preserved the original rollback checkpoint. The release archive passed eight fresh builds and two linked update trials. Migration and rollback checks passed on 56 synthetic workspaces.
+
 ## Follow-up work
 
 The release includes Docker boundary checks, saved-input comparison, update coverage checks, offline dashboards, release-chain verification and deterministic packaging. Custom sandbox isolation depends on the operator. Additional platform and CLI worker tests remain open.
 
 | Milestone | Test for completion |
 | --- | --- |
-| 0.8 Migration and recovery | Migrate copies of older workspaces. Interrupt and resume each supported stage. Verify unchanged historical evidence and test rollback. |
 | 0.9 Release rehearsal | Install the reproducible package on supported platforms, exercise a fresh release and an upgrade, then independently verify exports without a model or network. |
 | 1.0 Stable release | Test migrations, recovery, reproducible packaging and independent provenance verification on supported platforms. |
 

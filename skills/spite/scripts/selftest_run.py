@@ -1,4 +1,5 @@
 """Offline checks for assisted runs and local calibration."""
+import argparse
 import json
 import os
 import subprocess
@@ -121,6 +122,61 @@ class TestPlan(unittest.TestCase):
                         self.fail()
             with run.lock(path):
                 pass
+
+    def test_stage_interruptions(self):
+        # Exit after the controller saves "running" but before a worker returns.
+        child = """
+import os, sys, types
+sys.path.insert(0,sys.argv[1])
+import spite, spite_run
+def interrupt(cmd):
+    os._exit(73 if sys.argv[3] in cmd else 74)
+spite_run.subprocess=types.SimpleNamespace(run=interrupt)
+spite.main(["--root",sys.argv[2],"run","sample","--restart","--from-dir",sys.argv[2]])
+"""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cli = lambda *args: spite.main(["--root", d, *args])
+            cli("--provider", "ollama-native", "--model", "offline", "demo", "sample")
+            ctx = spite.Ctx(argparse.Namespace(root=d, target="sample"))
+            cfg = spite.load_json(ctx.clean / "spite.json")
+            cfg["sandbox"]["kind"] = "docker"
+            spite.save_json(ctx.clean / "spite.json", cfg)
+            state = ctx.state / "run.json"
+            for stage in ("survey", "partition", "review", "build", "test"):
+                with self.subTest(stage=stage):
+                    proc = subprocess.run([sys.executable, "-I", "-c", child, str(Path(__file__).parent),
+                                           d, stage], timeout=30)
+                    self.assertEqual(proc.returncode, 73)
+                    before = state.read_bytes()
+                    self.assertEqual(json.loads(before)["next"], stage)
+                    with self.assertRaises(SystemExit):
+                        cli("resume", "sample")
+                    self.assertEqual(state.read_bytes(), before)
+                    side = "clean" if stage in ("build", "test") else "dirty"
+                    with patch.object(run, "subprocess") as worker:
+                        worker.run.return_value.returncode = 0
+                        cli("resume", "sample", "--recover", "--max-steps", "1")
+                        worker.run.assert_called_once()
+                        self.assertIn(stage, worker.run.call_args.args[0])
+                    # Crash after the stage record but before the progress file is saved.
+                    spite.write_record(getattr(ctx, side), stage, side, [], [], {}, "pass")
+                    state.write_bytes(before)
+                    with patch.object(run, "subprocess") as worker:
+                        worker.run.return_value.returncode = 0
+                        cli("resume", "sample", "--recover", "--max-steps", "1")
+                        if stage in ("review", "test"):
+                            worker.run.assert_not_called()
+                            expected = "freeze" if stage == "review" else "emit"
+                            self.assertEqual(json.loads(state.read_bytes())["next"], expected)
+                        else:
+                            worker.run.assert_called_once()
+                            expected = {"survey": "partition", "partition": "review", "build": "test"}[stage]
+                            self.assertIn(expected, worker.run.call_args.args[0])
+                    if stage == "review":
+                        spite.write_record(ctx.dirty, "freeze", "dirty", [], [], {"sha256": "abc"}, "pass")
+                        spite.write_record(ctx.clean, "spec-received", "clean", [], [], {"sha256": "abc"},
+                                           "pass", other=ctx.dirty)
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:
