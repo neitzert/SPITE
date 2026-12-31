@@ -84,3 +84,11 @@ Save an exception with `spite config TARGET --role auditor --provider ollama --m
 ## Commands, if you prefer to drive it yourself
 
 Every step is one command; `spite --help` lists them and `spite <command> --help` explains each. `spite status <product>` shows what has been done and each step prints what to run next.
+
+## Assisted runs
+
+Use `spite run TARGET --from-dir PAGES --plan` to preview. Omit --plan to start. Pause at a stage boundary with `spite pause TARGET` and continue with `spite resume TARGET`. Gate, terms, QA, freeze and local release preparation require operator action. Cancellation preserves completed gates. See references/assisted.md for recovery, local model calibration and resource limits.
+
+## Inspect an assisted run offline
+
+Run `spite dashboard TARGET --out summary.html` with a new filename outside both repositories. Run `spite changes TARGET --from-dir PAGES --check` with a complete snapshot to detect changes since the last passing survey. Keep its file list private. See [Assisted runs](references/assisted.md) for update checks and migration notes.

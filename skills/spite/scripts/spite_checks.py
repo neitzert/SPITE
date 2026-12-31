@@ -11,6 +11,51 @@ import urllib.request
 from pathlib import Path
 
 
+def wire_map(literals):
+    """The reserved namespace is deterministic. Only inert protocol tokens are bindable."""
+    result = {}
+    for i, value in enumerate(literals, 1):
+        if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{2,127}", value)
+                or "wiretoken" in value.casefold()
+                or any(old.lower() in value.lower() or value.lower() in old.lower() for old in result)):
+            raise ValueError("ambiguous or unsafe interoperability identifier")
+        result[value] = f"wiretoken{i:04d}"
+    return result
+
+
+def replace_identifier(data, old, new):
+    # Never bind a prefix of a different version or a longer identifier.
+    return re.sub(rb"(?<![A-Za-z0-9_])" + re.escape(old) + rb"(?![A-Za-z0-9_])", lambda _: new, data)
+
+
+def valid_aliases(data, aliases):
+    for alias in aliases:
+        data = replace_identifier(data, alias.encode(), b" ")
+    return b"wiretoken" not in data.lower()
+
+
+def wire_view(data, mapping, restore=False):
+    if not mapping:
+        return data
+    if not restore and b"wiretoken" in data.lower():
+        raise ValueError("reserved interoperability token in input")
+    for literal, alias in mapping.items():
+        raw, neutral = literal.encode(), alias.encode()
+        if restore and raw.lower() in data.lower():
+            raise ValueError("unbound original identifier in model output")
+        old, new = (neutral, raw) if restore else (raw, neutral)
+        data = replace_identifier(data, old, new)
+        if old.lower() in data.lower():
+            raise ValueError("altered interoperability identifier")
+    if restore and b"wiretoken" in data.lower():
+        raise ValueError("unknown interoperability token in output")
+    return data
+
+
+def wire_digest(data, mapping):
+    return hashlib.sha256(wire_view(data, mapping)).hexdigest()
+
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -23,6 +68,129 @@ def sha256_file(path):
 
 CHECK_ID = re.compile(r"^\W*(C\d+)\b")
 CITED_ID = re.compile(r"(?<![A-Za-z0-9])[cC](\d+)(?![0-9A-Za-z])")
+
+
+WORD = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)?")
+
+
+def missing_terms(text, terms):
+    """Match complete case-sensitive technical tokens, never substrings like h1 in h10."""
+    return [term for term in terms if not re.search(
+        r"(?<![\w-])" + re.escape(term) + r"(?![\w-])", text)]
+
+
+def mark_hits(text, marks, literals=()):
+    """Lines that name the target. Approved interop literals are masked first."""
+    for lit in literals:
+        if lit:  # in any letter case: a test for "wrong case is refused" still spells the literal
+            text = re.sub(re.escape(lit), "_" * len(lit), text, flags=re.I)
+    found = []
+    for mark in marks:
+        if not mark.strip():
+            continue
+        pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(mark.strip()) + r"(?![A-Za-z0-9])", re.I)
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if pat.search(line):
+                found.append((mark, lineno))
+    return found
+
+
+def overlap_words(text, drop=frozenset()):
+    return [w for w in WORD.findall(text.lower()) if not w.isdigit() and w not in drop]
+
+
+def interop_items(text):
+    """Yield each listed literal, or None for a malformed entry."""
+    in_section = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            in_section = "interop literal" in line.lower()
+            continue
+        if in_section and line.strip():
+            item = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", line.strip())
+            if item.lower() not in ("none", "none."):
+                yield item[1:-1] if re.fullmatch(r"`[^`]+`", item) else None
+
+
+# Operator examples for the synthetic habits qualification only. Keep the executable
+# acceptance probes separate so an incorrect example cannot define its own answer.
+HABIT_EXAMPLES = (
+    "streak(1,5,[1,2,3])=3",
+    "streak(1,5,[1,3,5])=2",
+    "streak(1,10,[1,3,4,5,6,7,8,10])=8",
+)
+_VECTOR = re.compile(r"\bstreak\((\d{1,3}),(\d{1,3}),\[([0-9,]*)\]\)=(\d{1,3})(?!\w|\.\d)", re.ASCII)
+
+
+def streak_count(created, today, completed):
+    """Count completed days in a bounded synthetic timeline, newest gap first."""
+    if not 1 <= created <= today <= 366 or any(not created <= day <= today for day in completed):
+        raise ValueError("day outside the example timeline")
+    start = today if today in completed else today - 1
+    count, gap = 0, None
+    for day in range(start, created - 1, -1):
+        if day in completed:
+            count += 1
+        elif gap is not None and gap - day < 7:
+            break
+        else:
+            gap = day
+    return count
+
+
+def vector_count(match):
+    first, last, days, _ = match.groups()
+    raw = days.split(",") if days else []
+    if len(raw) > 366 or any(not 1 <= len(day) <= 3 for day in raw):
+        raise ValueError
+    dates = list(map(int, raw))
+    if sorted(set(dates)) != dates:
+        raise ValueError
+    return streak_count(int(first), int(last), set(dates))
+
+
+def calculate_examples(text):
+    """Correct only canonical numeric results on the synthetic research side, before audit."""
+    changes = []
+
+    def calculate(match):
+        try:
+            expected = vector_count(match)
+        except ValueError:
+            return match.group()
+        if int(match[4]) == expected:
+            return match.group()
+        corrected = match.group().rsplit("=", 1)[0] + "=" + str(expected)
+        changes.append(f"{match.group()} -> {corrected}")
+        return corrected
+
+    return _VECTOR.sub(calculate, text), changes
+
+
+def habit_failures(text):
+    """Reject missing cases, contradictions, and ambiguous numeric streak examples."""
+    errors, seen = [], set()
+    for number, line in enumerate(text.splitlines(), 1):
+        prose = CHECK_ID.sub("", line)
+        compact = re.sub(r"\s*([(),=\[\]])\s*", r"\1", prose)
+        for match in _VECTOR.finditer(compact):
+            try:
+                expected = vector_count(match)
+            except ValueError:
+                errors.append(f"line {number}: invalid streak dates, require ordered unique in-range days")
+                continue
+            if int(match[4]) != expected:
+                errors.append(f"line {number}: incorrect streak result, expected {expected}")
+            seen.add(match.group())
+        rest = _VECTOR.sub("", compact)
+        # Exit-code tables and descriptions of the seven-day rule are not worked examples.
+        timeline = re.search(r"\b(?:days?|today|check-ins?)\s*(?:=|:|on)?\s*\d|\d+\s+days?\b", prose, re.I)
+        prediction = re.search(r"\bstreak\s*(?:(?:is|of|equals|prints|should be)\s*|[:=]\s*)?\d", prose, re.I)
+        if re.search(r"streak\((?=[0-9+,-]|$)", rest, re.I) or prediction or (timeline and re.search(r"\bstreaks?\b", rest, re.I)
+                and not re.search(r"\b(?:rolling|window|within)\b", prose, re.I)):
+            errors.append(f"line {number}: express numeric streak examples only as streak(created,today,[days])=count")
+    errors.extend("missing streak example " + item for item in HABIT_EXAMPLES if item not in seen)
+    return errors
 
 
 def checklist_ids(spec_text):
@@ -155,7 +323,41 @@ def chain_fields(records_dir, other_records_dir=None):
     return fields
 
 
+def release_errors(records):
+    """Match successful releases to their own test run and previous release."""
+    tested = False
+    last = None
+    received = False
+    for _, path, record in records:
+        step = record.get("step")
+        if step in ("spec-received", "build", "qa", "config"):
+            tested = False
+            if step == "spec-received":
+                received = True
+        elif step == "test":
+            tested = record.get("result") == "pass"
+        elif step == "emit" and record.get("result") == "pass":
+            if not tested:
+                yield f"{path.name} has no passing test after the latest build or specification change"
+            checks = record.get("checks", {})
+            previous = checks.get("previous_release_record_sha256")
+            prior_spec = checks.get("previous_frozen_spec_sha256")
+            changed = last and (received or checks.get("spec_sha256") != last[1])
+            if changed or previous or prior_spec or checks.get("update_number"):
+                if not last or previous != sha256_file(last[0]) or prior_spec != last[1]:
+                    yield f"{path.name} does not identify the preceding release and frozen specification"
+            last = path, checks.get("spec_sha256")
+            received = False
+
+
 def verify_bundle(path):
+    try:
+        return _verify_bundle(path)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+        return False, ["  FAIL  unreadable or malformed provenance data"]
+
+
+def _verify_bundle(path):
     """Check a published provenance folder. Needs nothing but that folder.
 
     Returns (ok, lines). Verifies the frozen spec against its stated hash, each side's record
@@ -206,7 +408,7 @@ def verify_bundle(path):
     for side, items in sides.items():
         items.sort(key=lambda t: (t[0], t[2].get("date", ""), t[1].name))
         for _, p, _ in items:
-            all_hashes[sha256_file(p)] = p.name
+            all_hashes[sha256_file(p)] = side
     for side, items in sides.items():
         if not items:
             bad(f"no {side}-side records")
@@ -231,7 +433,7 @@ def verify_bundle(path):
             good(f"{side}: {len(items)} records form an unbroken chain")
         for _, p, rec in items:
             link = rec.get("other_side_head_sha256")
-            if link and link not in all_hashes:
+            if link and all_hashes.get(link) != ("dirty" if side == "clean" else "clean"):
                 bad(f"{side}: {p.name} points at a record of the other side that is not in this folder")
     crossed = [rec for items in sides.values() for _, _, rec in items if rec.get("other_side_head_sha256")]
     if crossed and not any(m.startswith("dirty: ") or m.startswith("clean: ") for m in problems):
@@ -257,6 +459,15 @@ def verify_bundle(path):
         if review.get("result") != "pass" or any(
                 not inputs.get(name) or inputs[name] != outputs.get(name) for name in names):
             bad(f"{p.name} does not match the recorded review")
+    if last_freeze and "model_spec_sha256" in last_freeze:
+        mapping = wire_map(last_freeze["bound_literals"])
+        if not mapping or not set(mapping).issubset(last_freeze["interop_literals_approved"]):
+            bad("unapproved interoperability binding")
+        if wire_digest((root / "frozen-spec.md").read_bytes(), mapping) != last_freeze["model_spec_sha256"]:
+            bad("model specification does not match the recorded interoperability bindings")
+        if last_freeze.get("delta_sha256") and wire_digest(
+                (root / "frozen-delta.md").read_bytes(), mapping) != last_freeze.get("model_delta_sha256"):
+            bad("model delta does not match the recorded interoperability bindings")
     if last_freeze and last_freeze.get("delta_sha256"):
         delta = root / "frozen-delta.md"
         if not delta.is_file() or sha256_file(delta) != last_freeze["delta_sha256"]:
@@ -266,6 +477,9 @@ def verify_bundle(path):
         # A product can be updated: each update freezes a new spec. Walking the build side in
         # order, the spec in force is the one most recently received, and every record must name
         # that one. The last spec in force must be the one published here.
+        model_views = {rec["checks"]["sha256"]: rec["checks"]["model_spec_sha256"]
+                       for _, _, rec in sides["dirty"] if rec.get("step") == "freeze"
+                       and rec.get("result") == "pass" and "model_spec_sha256" in rec.get("checks", {})}
         named, in_force, history = 0, None, []
         for _, p, rec in sides["clean"]:
             checks = rec.get("checks") or {}
@@ -274,6 +488,9 @@ def verify_bundle(path):
                 if in_force and in_force not in history:
                     history.append(in_force)
                 continue
+            view = (rec.get("access") or {}).get("model_spec_sha256")
+            if view and model_views.get(in_force) != view:
+                bad(f"{p.name} used a different model specification")
             claimed = checks.get("spec_sha256")
             for entry in rec.get("inputs", []):
                 if entry.get("path") == "spec/frozen-spec.md":
@@ -288,6 +505,9 @@ def verify_bundle(path):
             good(f"{named} build-side records name the frozen spec in force at the time")
         earlier = [h for h in history if h != frozen]
         for h in earlier:
+            if not re.fullmatch(r"[a-f0-9]{64}", h):
+                bad("invalid prior spec hash")
+                continue
             old = root / "frozen-history" / f"{h}.md"
             if not old.is_file():
                 bad(f"an earlier frozen spec ({h[:16]}...) is named by the records but not in this folder")
@@ -295,12 +515,12 @@ def verify_bundle(path):
                 bad(f"the earlier frozen spec {old.name} does not match its own hash")
         if earlier and not any("earlier frozen spec" in m for m in problems):
             good(f"{len(earlier)} earlier frozen spec(s) from before an update are present and match their hashes")
-        steps = [rec.get("step") for _, _, rec in sides["clean"]]
-        passed_test = any(rec.get("step") == "test" and rec.get("result") == "pass" for _, _, rec in sides["clean"])
-        if "emit" in steps and not passed_test:
-            bad("a release record exists but no passing test record does")
-        elif passed_test:
-            good("a passing test record precedes the release")
+        issues = list(release_errors(sides["clean"]))
+        for issue in issues:
+            bad(issue)
+        if not issues and any(r.get("step") == "emit" and r.get("result") == "pass"
+                              for _, _, r in sides["clean"]):
+            good("each release follows passing tests and any update identifies its predecessor")
     lines.append("")
     lines.append("This checks that the published record is complete and unaltered since it was written.")
     lines.append("It cannot check that the record is true: that rests on who kept it and how.")

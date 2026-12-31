@@ -19,7 +19,7 @@ To save a role choice, use `spite config TARGET --role ROLE --provider PROVIDER 
 
 In Codex, invoke this skill with `$spite` and use `$spite help` for help. Only offer the hint hooks in Claude Code. The host coordinates the pipeline. Always use the runner for role work, including in Codex.
 
-Keep existing workspace choices. For a new setup, use the user's chosen provider. If unclear, establish where role inputs may be sent before starting sessions. Read [provider setup](references/providers.md) for supported providers, JSON routing profiles and the experimental Codex CLI worker. Pass the selected provider and model to doctor, demo or init. API roles require saved research, human terms review and a tool-capable model. Live research and scout require Claude Code. Never silently switch providers. Inspect `spite config <target> --effective` before using an existing workspace. Flag any unexpected overrides before sending inputs. For local-only role sessions, use the installed Ollama model and enable `--local-only` on init, demo or config. Only use `doctor --probe` when an inference request is intended.
+For assisted execution and native Ollama tuning, read [assisted runs](references/assisted.md). Preview with `spite run TARGET --plan`. Obtain operator decisions at each manual checkpoint. Keep existing workspace choices. For a new setup, use the user's chosen provider. If unclear, establish where role inputs may be sent before starting sessions. Read [provider setup](references/providers.md) for supported providers, JSON routing profiles and the experimental Codex CLI worker. Pass the selected provider and model to doctor, demo or init. API roles require saved research, human terms review and a tool-capable model. Live research and scout require Claude Code. Never silently switch providers. Inspect `spite config <target> --effective` before using an existing workspace. Flag any unexpected overrides before sending inputs. For local-only role sessions, use the installed Ollama model and enable `--local-only` on init, demo or config. Only use `doctor --probe` when an inference request is intended.
 
 ## How to open
 
@@ -117,6 +117,8 @@ For localized findings, the reviewer receives numbered passages without file too
 
 **Freeze.** This is a checkpoint for a person. Show the user where `spec/reviewed-spec.md` is and wait for them to say it may be frozen. Once frozen, the spec is what the builders get and what gets published.
 
+For new freezes, the runner substitutes neutral identifiers for approved values containing protected names in temporary model workspaces. The reader and the builders receive the same model-facing specification. The runner restores real protocol values in product files and tests before execution. Preserve approval and review requirements. Never manually replace the identifier in the frozen file. See [approved identifiers](references/assisted.md#approved-identifiers-in-model-sessions).
+
 Freeze first runs a **blind test**: a reader with no web access, in an empty folder, using the build side's model, is given the spec alone and asked which product it describes. If it names the target, the builders could too, so the freeze is refused and the reasons go back to the reviewer. Run `spite review` again; do not rerun freeze hoping for a different answer, which the runner refuses anyway. Sometimes the identifying parts are what interoperability needs (a published API's field names). Then it is the user's decision to freeze anyway with `--accept-identifiable --note "..."`. Explain what the reader recognised and let them decide.
 
 **Build, then test.** `spite build` refuses to start unless the clean repo's spec matches the frozen hash. The builder cannot run code; `spite test` runs the tests and writes `reports/test-report.txt`. When tests fail, the code or the test may be the one that is wrong, and neither side may decide that alone:
@@ -175,7 +177,7 @@ Earlier frozen specs are kept by their hash and travel in the bundle, so the rec
 
 `spite demo demo` sets up a made-up product so the whole pipeline can be exercised without touching a real one. The last word is the slug for the made-up target; `demo` is the one to use, and any slug works except one that overlaps `tally`, which the demo keeps for the clean repo's codename and the release name. It prints the remaining commands. Use it the first time, and after changing the role files. `assets/demo-target-v2/` is the same made-up product one release later, for trying `spite update`: after the demo's emit, run `spite update <slug>` and survey that folder.
 
-Four self-tests need no sessions and cost nothing: `python -I scripts/selftest_guard.py scripts/spite_guard.py`, `python -I scripts/selftest_runner.py`, `python -I scripts/selftest_api.py` and `python -I scripts/selftest_providers.py`. Run all four after changing the runner or the guard.
+Five self-tests need no sessions and cost nothing: `python -I scripts/selftest_guard.py scripts/spite_guard.py`, `python -I scripts/selftest_runner.py`, `python -I scripts/selftest_api.py`, `python -I scripts/selftest_providers.py` and `python -I scripts/selftest_run.py`. Run all five after changing the runner or the guard.
 
 ## What SPITE does not give you
 

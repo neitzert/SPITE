@@ -1,0 +1,363 @@
+"""Offline release checks. SPITE_TEST_DOCKER=1 also tests a real isolated snapshot."""
+import argparse
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import spite
+import qualify
+import benchmark
+import spite_run
+import spite_roadmap as roadmap
+
+
+class RoadmapTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.ctx = spite.Ctx(argparse.Namespace(target="sample", root=str(self.root)))
+        self.ctx._cfg = {"clean_dir": "product"}
+        for path in (self.ctx.dirty, self.ctx.clean, self.ctx.state):
+            path.mkdir(parents=True)
+        self.env = patch.dict(os.environ, {"PRIVATE_TOKEN": "fixture",
+                                           "OPENAI_API_KEY": "fixture", "SPITE_SECRET": "fixture"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def test_qualification_timings(self):
+        session = dict(role="tester", model="local", ok=True, seconds=2, load_duration_ns=100000000,
+                       eval_duration_ns=1000000000, output_tokens=100)
+        failed = dict(session, ok=False, eval_duration_ns=2000000000, output_tokens=50)
+        timings = qualify.role_timings({"stages": [{"sessions": [session, failed]}]})["tester"]
+        self.assertEqual((timings["sessions"], timings["failed"], timings["decode_tps"],
+                          timings["load_seconds"]), (2, 1, 50, 0.2))
+
+    def test_bounded_recovery(self):
+        budget = dict(fixture=1, implementation=1)
+        checks = dict(sandboxed=True, synthetic_check="pass", diagnosis="assertion", problems=[])
+        self.assertEqual(benchmark.next_repair(checks, budget), "fixture")
+        self.assertEqual(benchmark.next_repair(dict(checks, synthetic_check="fail"), budget), "implementation")
+        for override in (dict(synthetic_check="error"), dict(sandboxed=False), dict(problems=["timeout"]),
+                         dict(diagnosis="execution"), dict(synthetic_check=None)):
+            self.assertIsNone(benchmark.next_repair(dict(checks, **override), budget))
+        self.assertIsNone(benchmark.next_repair(checks, dict(budget, fixture=0)))
+        progress = dict(budget, previous_failures=3)
+        self.assertIsNone(benchmark.next_repair(dict(checks, failed_cases=3), progress))
+        self.assertIsNone(benchmark.next_repair(dict(checks, failed_cases=4), progress))
+        self.assertEqual(benchmark.next_repair(dict(checks, failed_cases=1), progress), "fixture")
+
+    def test_implementation_progress(self):
+        suite = [{"path": "tests/a.py", "sha256": "abc"}]
+        history = [(suite, 19), (suite, 9)]
+        checks = dict(sandboxed=True, synthetic_check="fail", failed_cases=6)
+        budget = dict(implementation=2, history=history)
+        self.assertEqual(benchmark.next_repair(checks, budget, suite), "implementation")
+        for changed in ([], [{"path": "tests/a.py", "sha256": "def"}]):
+            self.assertIsNone(benchmark.next_repair(checks, budget, changed))
+        for n in (0, 9, 10):
+            self.assertIsNone(benchmark.next_repair(dict(checks, failed_cases=n), budget, suite))
+        self.assertIsNone(benchmark.next_repair(checks, dict(budget, implementation=0), suite))
+
+    def test_registry_choice(self):
+        for case in ("words", "habits"):
+            for enabled in (True, False):
+                args = argparse.Namespace(case=case, provider="ollama-native", role=[], resume=True,
+                                          corrections=1, direct_review=True, check_name=enabled)
+                commands = list(benchmark.stages(self.root, args))
+                self.assertEqual(commands[-2][0], "emit")
+                self.assertEqual("--no-name-check" in commands[-2], not enabled)
+                self.assertEqual(commands[-1][0], "verify")
+
+    def test_qualification_threshold(self):
+        names = "survey partition review freeze build test emit verify".split()
+        stages = [{"stage": name, "exit": 0} for name in names]
+        report = {"passed": True, "stages": stages}
+        with patch.object(spite.sc, "verify_bundle", return_value=(True, [])) as verify:
+            self.assertTrue(qualify.verified(report, "words", 899.99, self.root))
+            self.assertFalse(qualify.verified(report, "words", 900, self.root))
+            self.assertTrue(qualify.verified(report, "habits", 901, self.root))
+            stages.insert(5, {"stage": "test", "exit": 1})
+            stages.insert(6, {"stage": "interface-repair", "exit": 0})
+            self.assertTrue(qualify.verified(report, "words", 30, self.root))
+            verify.return_value = (False, [])
+            self.assertFalse(qualify.verified(report, "words", 30, self.root))
+            verify.return_value = (True, [])
+            stages.pop(2)
+            self.assertFalse(qualify.verified(report, "words", 30, self.root))
+
+    def test_qualification_environment(self):
+        args = argparse.Namespace(model="one", auditor="two", role=[("emit", "three")],
+                                  tuning=self.root / "tune.json")
+        args.tuning.write_text("{}")
+        models = [{"name": name + ":latest", "digest": name} for name in ("one", "two", "three")]
+        with patch.object(qualify, "local", side_effect=lambda base, path: (
+                {"models": models} if path == "/api/tags" else {"version": "test"})):
+            original = qualify.environment(args)
+            self.assertEqual(original["roles"], {"auditor": "two", "emit": "three"})
+            self.assertEqual(original, qualify.environment(args))
+            models[-1]["digest"] = "new"
+            self.assertNotEqual(original, qualify.environment(args))
+            models.pop()
+            with self.assertRaises(ValueError):
+                qualify.environment(args)
+
+    def test_streak_boundaries(self):
+        count = spite.sc.streak_count
+        self.assertEqual(count(4, 8, set()), 0)
+        self.assertEqual(count(4, 8, {4, 5, 6}), 3)
+        self.assertEqual(count(1, 10, set(range(1, 11)) - {2, 8}), 7)
+        self.assertEqual(count(1, 10, set(range(1, 11)) - {2, 9}), 8)
+        self.assertEqual(count(1, 5, {1, 3, 5}), 2)
+        self.assertEqual(count(1, 5, {1, 4, 5}), 2)
+
+    def test_count_repair(self):
+        old = "C7. streak(1,10,[1,2,4,5,6,8,9,10])=8"
+        fixed, log = spite.sc.calculate_examples(old)
+        self.assertEqual(fixed, old[:-1] + "6")
+        self.assertEqual(log, [old[4:] + " -> " + fixed[4:]])
+        for item in (fixed, "streak(1,2,[1,1])=3", "streak(2,3,[4])=1",
+                     "streak(1,1,[1])=0.5", "streak(1,2,[x])=1"):
+            self.assertEqual(spite.sc.calculate_examples(item), (item, []))
+
+    def test_reviewed_streak_cases(self):
+        lint = spite.sc.habit_failures
+        ok = "\n".join(spite.sc.HABIT_EXAMPLES)
+        self.assertFalse(lint(ok))
+        self.assertFalse(lint(ok + "\n| streak | ID | number of days | 0 on success, 3 on unknown ID |"))
+        self.assertTrue(lint(ok + "\nC9. streak(1,2,[1 2])=1"))
+        self.assertTrue(lint(""))
+        for extra in ("streak(1,5,[1,3,5])=2.1", "streak(1,5,[1,3,5])=3", "streak(1,4,[2,2])=1", "streak(1,2,[3])=0",
+                      "streak(2,3,[1])=0", "streak(1,3,[2,1])=2", "streak(1,2,[x])=1",
+                      "C14. Two gaps in 14 days give a streak of 14."):
+            with self.subTest(extra=extra):
+                self.assertTrue(lint(ok + "\n" + extra))
+        self.assertFalse(lint(ok + "\nC12 (core). streak(1, 2, []) = 0"))
+
+    def test_draft_clarification(self):
+        args = argparse.Namespace(case="habits", provider="ollama-native", role=[], corrections=2,
+                                  check_name=True, qualification=True, direct_review=True)
+        plan = list(benchmark.stages(self.root, args))
+        draft = next(cmd for cmd in plan if cmd[0] == "partition")
+        review = next(cmd for cmd in plan if cmd[0] == "review")
+        self.assertIn("--check-streaks", review)
+        self.assertEqual(draft[2:4], review[2:4])
+        self.assertIn("through day 5 yield 2", draft[3])
+        args.qualification = False
+        self.assertIn(["partition", "demo"], list(benchmark.stages(self.root, args)))
+
+    def test_qualification_fail_fast(self):
+        argv = ["qualify", "--model", "local", "--auditor", "reader", "--fail-fast",
+                "--tuning", "tune.json", "--out", str(self.root)]
+        with patch.object(sys, "argv", argv), patch.object(qualify, "environment", return_value={}), \
+                patch.object(qualify.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as run:
+            self.assertEqual(qualify.main(), 1)
+        self.assertEqual(run.call_count, 1)
+        report = json.loads(next(self.root.glob("qualification-*/results.json")).read_text())
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["cases"]["habits"][0]["passed"])
+
+    def test_qualification_drift(self):
+        argv = ["qualify", "--model", "local", "--auditor", "reader",
+                "--tuning", "tune.json", "--out", str(self.root)]
+        def simulate(cmd, stdout, stderr):
+            path = Path(cmd[cmd.index("--out") + 1]) / "synthetic"
+            path.mkdir()
+            (path / "benchmark.json").write_text(json.dumps({"passed": True, "stages": [{"stage": "verify"}]}))
+            return subprocess.CompletedProcess(cmd, 0)
+        with patch.object(sys, "argv", argv), patch.object(qualify, "environment", side_effect=[{}, {"server": "new"}]), patch.object(qualify.subprocess, "run", simulate):
+            with self.assertRaisesRegex(SystemExit, "environment changed"):
+                qualify.main()
+        report = json.loads(next(self.root.glob("qualification-*/results.json")).read_text())
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["cases"]["habits"][0]["passed"])
+
+    def test_wire_bindings(self):
+        mapping = spite.sc.wire_map(["cloud-export", "vendor-tag"])
+        original = b'{"a": "cloud-export", "b": "vendor-tag"}'
+        neutral = spite.sc.wire_view(original, mapping)
+        self.assertEqual(neutral, b'{"a": "wiretoken0001", "b": "wiretoken0002"}')
+        self.assertEqual(spite.sc.wire_view(neutral, mapping, restore=True), original)
+        for ambiguous in (["foo", "foo-bar"], ["a/b"], ["wiretoken0001"], ["tag\\nvalue"]):
+            with self.assertRaises(ValueError):
+                spite.sc.wire_map(ambiguous)
+        for data in (b"wiretoken0001", b"Cloud-Export", b"cloud-export2"):
+            with self.assertRaises(ValueError):
+                spite.sc.wire_view(data, mapping)
+        for data in (b"wiretoken0003", b"wiretoken00010", b"vendor-tag", b"WIRETOKEN0001"):
+            with self.assertRaises(ValueError):
+                spite.sc.wire_view(data, mapping, restore=True)
+
+    def test_blind_names(self):
+        self.ctx._cfg.update(target_name="Nimbus Notes", marks=["Lists made easy", "Cloud Quill", "nb.io"])
+        for name in ("Nimbus", "NIMBUS-NOTES", "sample", "CloudQuill Suite", "Lists made easy", "nb.io"):
+            self.assertTrue(spite.blind_match(self.ctx, name), name)
+        for name in ("Lists", "unknown", "Other"):
+            self.assertFalse(spite.blind_match(self.ctx, name), name)
+        for invalid in ("GUESS: | 99 | empty", "GUESS: !!! | 70 | blank", "GUESS: Other | 110 | too high"):
+            with patch.object(spite, "run_session", return_value={"ok": True, "final": invalid}):
+                self.assertFalse(spite.blind_identification(self.ctx, "spec")["ran"])
+
+    def test_isolation(self):
+        (self.ctx.dirty / "survey").mkdir()
+        (self.ctx.dirty / "survey/notes").write_text("private research")
+        for name in (".env", ".env.local", ".aws/config", ".git/config", ".netrc",
+                     ".npmrc", ".spite/data", "provenance/file", "records/log"):
+            f = self.ctx.clean / name
+            f.parent.mkdir(exist_ok=True)
+            f.write_text("private")
+        (self.ctx.clean / "public.py").write_text("print('ok')")
+        snapshot = self.root / "snapshot"
+        spite.container_snapshot(self.ctx.clean, snapshot)
+        self.assertEqual(list(snapshot.iterdir()), [snapshot / "public.py"])
+        env = spite.scrubbed_env(self.ctx)
+        self.assertFalse({"PRIVATE_TOKEN", "OPENAI_API_KEY", "SPITE_SECRET"} & env.keys())
+        custom = {"sandbox": {"kind": "custom", "prefix": [sys.executable, "-I", "-c"]}}
+        sandbox = spite.test_environment(self.ctx, custom, False)
+        probe = "import os; assert 'PRIVATE_TOKEN' not in os.environ; assert os.listdir()==['public.py']"
+        command = spite.sandboxed_argv(self.ctx, sandbox, [probe], "test", snapshot)
+        subprocess.run(command, cwd=snapshot, env=env, check=True, timeout=15)
+        with self.assertRaises(SystemExit):
+            spite.test_environment(self.ctx, {"sandbox": {"kind": "custom"}}, False)
+        self.assertFalse(spite.test_environment(self.ctx, {}, True)["sandboxed"])
+
+    @unittest.skipUnless(os.getenv("SPITE_TEST_DOCKER") == "1", "requires Docker")
+    def test_docker_boundary(self):
+        (self.ctx.clean / ".env").write_text("private")
+        (self.ctx.dirty / "survey.txt").write_text("private")
+        (self.ctx.clean / "product").write_text("public")
+        snapshot = self.root / "snapshot"
+        spite.container_snapshot(self.ctx.clean, snapshot)
+        env = spite.test_environment(self.ctx, {"sandbox": {"kind": "docker"}}, False)
+        probe = ("import os; assert os.listdir('/work') == ['product']; "
+                 "assert not {'OPENAI_API_KEY','PRIVATE_TOKEN','SPITE_SECRET'} & os.environ.keys(); "
+                 "assert set(os.listdir('/sys/class/net')) <= {'lo'}; "
+                 "assert os.statvfs('/work').f_flag & os.ST_RDONLY")
+        command = spite.sandboxed_argv(self.ctx, env, ["python", "-I", "-c", probe], "test", snapshot)
+        subprocess.run(command, cwd=snapshot, env=spite.scrubbed_env(self.ctx), check=True, timeout=60)
+
+    def test_changes(self):
+        pages = self.root / "pages"
+        pages.mkdir()
+        (pages / "first").write_text("before")
+        (pages / "same").write_text("no change")
+        (pages / "old").write_text("gone")
+        before = roadmap.inventory(pages)
+        record = {"step": "survey", "seq": 1, "result": "pass", "outputs": [
+            {"path": "survey/raw/" + name, "sha256": value} for name, value in before.items()]}
+        (self.ctx.dirty / "records").mkdir()
+        spite.save_json(self.ctx.dirty / "records/02-survey-test.json", record)
+        self.ctx.args.from_dir = pages
+        self.ctx.args.check = True
+        with contextlib.redirect_stdout(io.StringIO()):
+            roadmap.changes(self.ctx, spite)
+        (pages / "first").write_text("after")
+        (pages / "old").unlink()
+        (pages / "new").write_text("new")
+        with contextlib.redirect_stdout(io.StringIO()) as capture, self.assertRaises(SystemExit) as exc:
+            roadmap.changes(self.ctx, spite)
+        self.assertEqual(exc.exception.code, 1)
+        self.assertEqual(json.loads(capture.getvalue()), {"added": ["new"], "changed": ["first"], "removed": ["old"]})
+
+    def test_impact(self):
+        before = "C1 (core). Read\none file\nC2. Old\nC4. Unchanged"
+        after = "C1 (core). Read\ntwo files\nC3. Export\nC4. Unchanged"
+        (self.ctx.clean / "checks").write_text("C1 C2")
+        delta = roadmap.impact(before, after, self.ctx.clean)
+        self.assertEqual(delta, dict(added=["C3"], changed=["C1"], removed=["C2"],
+                                     affected_without_test=["C3"], removed_still_cited=["C2"]))
+
+    def test_private_dashboard(self):
+        session = dict(requests=4, model="private", output_tokens=120, cost_usd=0.005)
+        state = dict(status="verified", events=[dict(stage="build", exit=0, action="ready", seconds=5,
+                                                     sessions=[session])])
+        view = roadmap.render(state, spite_run.summary)
+        self.assertIn("USD 0.005000", view)
+        self.assertNotIn("private", view)
+        state["status"] = state["events"][0]["stage"] = "<script>private</script>"
+        session.pop("cost_usd")
+        view = roadmap.render(state, spite_run.summary)
+        self.assertNotIn("private", view)
+        self.assertNotIn("USD", view)
+        self.assertNotIn("<script", view)
+        self.ctx.args.out = self.ctx.clean / "dashboard.html"
+        with self.assertRaises(SystemExit):
+            roadmap.dashboard(self.ctx, spite_run.summary)
+
+    def test_release_order(self):
+        path = self.root / "first.json"
+        path.write_text("first release")
+        def row(step, **checks):
+            return 1, path, dict(step=step, result="pass", checks=checks)
+        first = [row("test"), row("emit", spec_sha256="first")]
+        update = row("emit", update_number=2, previous_release_record_sha256=spite.sc.sha256_file(path),
+                     previous_frozen_spec_sha256="first")
+        self.assertFalse(list(spite.sc.release_errors(first + [row("build"), row("test"), update])))
+        self.assertTrue(list(spite.sc.release_errors(first + [row("build"), update])))
+        repeated = row("emit", spec_sha256="first")
+        self.assertFalse(list(spite.sc.release_errors(first + [repeated])))
+        self.assertTrue(list(spite.sc.release_errors(first + [row("spec-received"), row("test"), repeated])))
+        self.assertTrue(list(spite.sc.release_errors(first + [row("test"), row("emit", spec_sha256="second")])))
+        path.write_text("changed")
+        self.assertTrue(list(spite.sc.release_errors(first + [row("test"), update])))
+        (self.root / "frozen-spec.md").write_text("test")
+        (self.root / "frozen-spec.sha256").write_text("")
+        self.assertFalse(spite.sc.verify_bundle(self.root)[0])
+
+    def test_legacy_recovery(self):
+        def cli(*args):
+            spite.main(["--root", str(self.root), *args])
+        cli("--provider", "ollama-native", "--model", "offline", "demo", "legacy", "--local-only")
+        cli("run", "legacy")
+        path = self.root / ".spite/legacy/run.json"
+        state = json.loads(path.read_text())
+        state["identity"].pop("fallbacks")
+        state["status"] = "running"
+        spite.save_json(path, state)
+        before = path.read_bytes()
+        with self.assertRaises(SystemExit):
+            cli("resume", "legacy")
+        self.assertEqual(before, path.read_bytes())
+        cli("resume", "legacy", "--recover")
+        migrated = json.loads(path.read_text())
+        self.assertEqual(migrated["identity"]["fallbacks"], {})
+        self.assertEqual(migrated["next"], "saved pages required")
+        self.assertEqual(migrated["events"], state["events"])
+        migrated["schema"] = 999
+        spite.save_json(path, migrated)
+        before = path.read_bytes()
+        with self.assertRaises(SystemExit):
+            cli("resume", "legacy")
+        self.assertEqual(before, path.read_bytes())
+
+    def test_reproducible_package(self):
+        source = self.root / "spite"
+        shutil.copytree(spite.SKILL_DIR, source)
+        (source / "notes.md").write_text("private")
+        (source / "scripts/extra.py").write_text("private")
+        with patch.object(spite, "SKILL_DIR", source):
+            args = argparse.Namespace(out=self.root)
+            spite.cmd_package(args)
+            target = self.root / "spite.skill"
+            first = target.read_bytes()
+            os.utime(source / "scripts/spite.py", (1000000000, 1000000000))
+            spite.cmd_package(args)
+            self.assertEqual(first, target.read_bytes())
+            with zipfile.ZipFile(target) as z:
+                self.assertEqual(z.namelist(), ["spite/" + name for name in spite.PACKAGE_FILES])
+                self.assertNotIn("spite/notes.md", z.namelist())
+                self.assertNotIn("spite/scripts/extra.py", z.namelist())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,6 @@
-# SPITE 0.3.0
+# SPITE 0.4.0
+
+[Assisted runs and local optimization](skills/spite/references/assisted.md) covers planning, checkpoints, local performance calibration and qualification. Use `spite run TARGET --plan` to inspect routing before starting. Use `spite changes TARGET --from-dir PAGES` to compare saved inputs and `spite dashboard TARGET --out summary.html` to inspect completed stages offline. You choose the provider for each role. The local models used for qualification are optional.
 
 **Survey · Partition · Isolate · Test · Emit**
 
@@ -35,7 +37,13 @@ A repository on your machine, ready for you to publish, containing:
 - a licence you chose (AGPL-3.0 or Apache-2.0) and a new name with no reference to the original
 - `PROVENANCE.md` and a `provenance/` folder: the list of sources with dates, the frozen specification and its hash, a hash-chained record of every step on both sides, and `verify.py`, which anyone can run to confirm the records are complete and unaltered
 
+## Qualification
+
+On one local Ollama configuration, three consecutive habits runs finished in 218 to 224 seconds each. Five consecutive word-count runs took 95 to 96 seconds each, rounded to the nearest second. Each habits run used two automatic implementation repairs. All eight exports passed separate provenance verification. These results cover the bundled synthetic cases. Review real projects before publishing them.
+
 ## Install
+
+Download [spite.skill for 0.4.0](https://github.com/neitzert/SPITE/releases/download/v0.4.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v0.4.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
 
 **In Codex.** Copy `skills/spite` to `~/.agents/skills/spite`, start a new session and type `$spite help`. Codex coordinates the steps. Select a role provider separately.
 
@@ -149,6 +157,7 @@ python -I skills/spite/scripts/selftest_guard.py skills/spite/scripts/spite_guar
 python -I skills/spite/scripts/selftest_runner.py
 python -I skills/spite/scripts/selftest_api.py
 python -I skills/spite/scripts/selftest_providers.py
+python -I skills/spite/scripts/selftest_run.py
 ```
 
 `claude plugin validate .` checks the plugin and marketplace files.

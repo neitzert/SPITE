@@ -81,6 +81,22 @@ try:
     ctx = spite.Ctx(argparse.Namespace(target="widget", root=str(root), model=None, budget=None, timeout=60))
     dirty, clean = ctx.dirty, ctx.clean
 
+    # Round-trip record bytes with Windows line conversion forced, even on Linux.
+    for side, repo in (("dirty", dirty), ("clean", clean)):
+        with tempfile.TemporaryDirectory() as folder:
+            clone = Path(folder) / "checkout"
+            git(repo, "clone", "-q", "--no-hardlinks", str(repo), str(clone)).check_returncode()
+            rel = "records/byte-probe.json"
+            probe = clone / rel
+            probe.parent.mkdir(exist_ok=True)
+            data = b'{"ok": true}\n'
+            probe.write_bytes(data)
+            git(clone, "-c", "core.autocrlf=true", "add", "--", rel).check_returncode()
+            dest = Path(folder) / "out"
+            git(clone, "-c", "core.autocrlf=true", "checkout-index",
+                "--prefix=" + dest.as_posix() + "/", "--", rel).check_returncode()
+            check(side + " record bytes survive autocrlf checkout", (dest / rel).read_bytes() == data)
+
     # ---- dirty side, fabricated (no sessions in a self-test)
     (dirty / "survey" / "observations.md").write_text(
         "Widgetly counts things. Its config key is `widget_secret_mode` and its flag is `--widget-turbo`.\n"

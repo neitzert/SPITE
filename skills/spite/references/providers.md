@@ -17,6 +17,7 @@ The host (Codex, Claude Code or your terminal) coordinates the steps. Each role 
 | lmstudio | Loopback port 1234, optional LMSTUDIO_API_KEY | Loaded model ID. Override SPITE_LMSTUDIO_PORT. |
 | llamacpp | Loopback port 8080, optional LLAMACPP_API_KEY | Served model ID. Override SPITE_LLAMACPP_PORT. |
 | vllm | Loopback port 8000, optional VLLM_API_KEY | Served model ID. Override SPITE_VLLM_PORT. |
+| opencode | SPITE_OPENCODE_IMAGE | Experimental Docker worker. Supply the provider/model ID configured inside your image. |
 | codex | CODEX_API_KEY and SPITE_CODEX_IMAGE | Experimental Docker worker. See below. |
 | compatible | Set SPITE_BASE_URL to a trusted API base including /v1 and optionally SPITE_API_KEY | Use the model ID served there. HTTPS is required except on loopback. |
 
@@ -119,3 +120,7 @@ In ordinary local-only first-release review, a reviewer stuck reading the same m
 ## Diagnosing a test failure
 
 The read-only `diagnose` role inherits the tester's route. Use `spite config TARGET --role diagnose --model MODEL` to choose another model. The extra session runs only with `spite diagnose TARGET --model-review`. Keep private session metrics under the workspace's `.spite` directory. They include model names and timings. When the API omits token usage, totals are unknown.
+
+## Experimental OpenCode worker
+
+Use a trusted local Linux image pinned by digest in SPITE_OPENCODE_IMAGE. It must provide `opencode run --standalone --model PROVIDER/MODEL` with prompt input on stdin and one JSON reply on stdout. Supply the provider configuration in the image without embedding secrets. The container starts as an unprivileged user with a temporary home, no workspace mounts and network access. No host model keys are forwarded. Choose an image that disables its internal tools and only uses the intended endpoint. This adapter cannot enforce local-only mode. Test the image with doctor --exercise before sending real data. Only the container invocation has simulated coverage.

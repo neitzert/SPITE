@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
+import shutil
 import tempfile
 import threading
 import unittest
@@ -39,6 +41,8 @@ class Handler(BaseHTTPRequestHandler):
             tool["id"] = str(i)
         choice = {"message": {"content": None, "tool_calls": calls}, "finish_reason": "tool_calls"} if calls else {
             "message": {"content": getattr(self.server, "reply", "done")}, "finish_reason": "stop"}
+        if getattr(self.server, "finishes", None):
+            choice["finish_reason"] = self.server.finishes.pop(0)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(json.dumps({"choices": [choice]}).encode())
@@ -68,6 +72,122 @@ class ProviderTests(unittest.TestCase):
         self.spec.write_bytes(b"frozen")
         digest = spite.sha256_file(self.spec)
         ctx.frozen_hash = lambda: digest
+
+    def test_bound_worker(self):
+        ctx = self.ctx
+        ctx.cfg.update(interop_literals=["widget-export"])
+        self.spec.write_bytes(b'Format: "widget-export"')
+        digest = spite.sha256_file(self.spec)
+        mapping = spite.sc.wire_map(ctx.literals)
+        frozen = dict(bound_literals=ctx.literals, sha256=digest,
+                      model_spec_sha256=spite.sc.wire_digest(self.spec.read_bytes(), mapping))
+        ctx.frozen_hash = lambda: digest
+        (ctx.dirty / "records").mkdir()
+        spite.save_json(ctx.dirty / "records/05-freeze.json", {"step": "freeze", "checks": frozen})
+        (ctx.clean / "INTERFACE.md").write_text("Use widget-export")
+        self.server.calls = [call("Read", "spec/frozen-spec.md"), call("Read", "INTERFACE.md"),
+                             call("Write", "src/a", content="wiretoken0001")]
+        result = spite.run_session(ctx, "builder", "Build widget-export")
+        self.assertTrue(result["ok"])
+        self.assertNotIn("widget-export", json.dumps(self.server.requests))
+        self.assertIn("wiretoken0001", json.dumps(self.server.requests))
+        self.assertEqual((ctx.clean / "src/a").read_bytes(), b"widget-export")
+        self.assertEqual(spite.sha256_file(self.spec), digest)
+        self.server.calls = [call("Read", "spec/frozen-spec.md"),
+                             call("Write", "src/b", content="wiretoken0002")]
+        self.assertFalse(spite.run_session(ctx, "builder", "Build")["ok"])
+        self.assertFalse((ctx.clean / "src/b").exists())
+        self.server.calls = [call("Read", "spec/frozen-spec.md"),
+                             call("Write", "src/b", content="WIRETOKEN0001"),
+                             call("Write", "src/b", content='FORMAT = "wiretoken0001"')]
+        self.assertTrue(spite.run_session(ctx, "builder", "Build")["ok"])
+        self.assertIn("Invalid protocol token", json.dumps(self.server.requests))
+        self.assertNotIn("widget-export", json.dumps(self.server.requests))
+        self.assertEqual((ctx.clean / "src/b").read_text(), 'FORMAT = "widget-export"')
+        self.spec.write_bytes(b"tamper")
+        with self.assertRaises(SystemExit):
+            spite.run_session(ctx, "tester", "Test")
+
+    def test_fixture_review_before_execution(self):
+        (self.ctx.clean / "INTERFACE.md").write_text("Call the command.")
+        self.server.calls = [call("Read", "spec/frozen-spec.md"), call("Read", "INTERFACE.md"),
+                             call("Write", "tests/test_conformance.py", content="# C1")]
+        result = spite.run_session(self.ctx, "tester", "Write tests")
+        self.assertTrue(result["ok"])
+        self.assertIn("Before execution, check the saved fixtures", json.dumps(self.server.requests))
+
+    def test_fixed_file_headers(self):
+        target = "tests/test_conformance.py"
+        code = "import unittest\nclass Suite(unittest.TestCase):\n    def test_C1(self): pass\n"
+        for label in (target, "test_conformance.py"):
+            for payload in (label + "\n" + code, "```python\n" + label + "\n" + code + "```",
+                            label + "\n```python\n" + code + "```"):
+                self.assertEqual(api.python_artifact(payload, target), code)
+
+    def test_python_patch(self):
+        src = "x = 1\ny = 2\nz = 3\n"
+        def block(old, new):
+            return f"<<< SEARCH\n{old}\n=== REPLACE\n{new}\n>>> END"
+        first, last = block("x = 1", "x = 7"), block("z = 3", "z = 8")
+        self.assertEqual(api.python_patch(src, last + "\n" + first), "x = 7\ny = 2\nz = 8\n")
+        for bad in (block("x = 0", "y"), block(" = ", "new"), first[:-4], first + "\n" + first,
+                    first + "\n" + block("x = 1\ny", "k"), "notes\n" + last):
+            with self.assertRaises(ValueError):
+                api.python_patch(src, bad)
+
+    def test_repair_shape(self):
+        before = "class Tests:\n    def test_C1(self):\n        self.assertEqual(value, 3)\n"
+        shape = api.suite_shape(before)
+        self.assertFalse(shape - api.suite_shape(before.replace("3", "2")))
+        for change in (before.replace("test_C1", "test_C3"), before.replace("self.assertEqual", "print")):
+            self.assertTrue(shape - api.suite_shape(change))
+        with self.assertRaises(ValueError):
+            api.suite_shape(before.replace("def test", "@unittest.skip('x')\n    def test"))
+
+    def test_fixed_output_truncation(self):
+        self.ctx.args.direct_python = True
+        self.server.per_request = True
+        self.server.steps = [([], "print('partial')"), ([], "print(2)"), ([], "Run python main.py")]
+        self.server.finishes = ["length"]
+        self.assertTrue(spite.run_session(self.ctx, "builder", "Build")["ok"])
+        self.assertNotIn("partial", json.dumps(self.server.requests[1]))
+        self.assertEqual((self.ctx.clean / "main.py").read_text(), "print(2)\n")
+        for reasons in (["content_filter"], ["length", "length"]):
+            before = len(self.server.requests)
+            self.server.finishes = reasons.copy()
+            self.server.steps = [([], "class Suite: pass")] * 3
+            self.assertFalse(spite.run_session(self.ctx, "tester", "Test")["ok"])
+            self.assertEqual(len(self.server.requests) - before, len(reasons))
+            self.assertFalse((self.ctx.clean / "tests/test_conformance.py").exists())
+
+    def test_builder_invalid_patch_fallback(self):
+        self.ctx.args.direct_python = self.ctx.args.fix = True
+        self.server.per_request = True
+        root = self.ctx.clean
+        (root / "main.py").write_text("print(1)")
+        (root / "INTERFACE.md").write_text("python main.py")
+        (root / "reports").mkdir(exist_ok=True)
+        (root / "reports/test-report.txt").write_text("Incorrect output")
+        self.server.steps = [([], "invalid patch"), ([], "print(2)")]
+        self.assertTrue(spite.run_session(self.ctx, "builder", "Fix")["ok"])
+        self.assertEqual((root / "main.py").read_text(), "print(2)\n")
+        self.assertEqual((root / "INTERFACE.md").read_text(), "python main.py")
+
+    def test_fixed_python_paths(self):
+        self.ctx.args.direct_python = True
+        self.server.per_request = True
+        self.server.steps = [([], "print('private implementation')"), ([], "Run python main.py")]
+        result = spite.run_session(self.ctx, "builder", "Build")
+        self.assertTrue(result["ok"])
+        self.assertEqual((self.ctx.clean / "main.py").read_text(), "print('private implementation')\n")
+        self.assertFalse(any("tools" in r[2] for r in self.server.requests))
+        self.server.steps = [([], "bad syntax!"), ([], "class Suite:\n    def test_C1(self): pass")]
+        self.assertTrue(spite.run_session(self.ctx, "tester", "Test")["ok"])
+        self.assertNotIn("private implementation", json.dumps(self.server.requests[-1]))
+        self.assertTrue((self.ctx.clean / "tests/test_conformance.py").is_file())
+        for data in ("print(", "# comment", "bad syntax!", "WIRETOKEN0001 = 1"):
+            with self.assertRaises(ValueError):
+                api.python_artifact(data, "main.py", ["wiretoken0001"])
 
     def test_worker(self):
         self.server.calls = [call("Read", "spec/frozen-spec.md"), call("Write", "src/a", content="one"),
@@ -124,6 +244,19 @@ class ProviderTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     api.endpoint(provider, "sample")
 
+    def test_survey_length_retry(self):
+        self.server.per_request = True
+        self.server.steps = [([], "discarded-fragment-393"),
+                             ([call("Read", "survey/raw/item"),
+                               call("Write", "survey/observations.md", content="notes " * 50),
+                               call("Write", "survey/sources.csv", content="id,url,title,accessed,kind,access\nS1,file:survey/raw/item,Manual,2026-01-01,page,public\n")], ""),
+                             ([], "done")]
+        self.server.finishes = ["length"]
+        (self.ctx.dirty / "survey/raw").mkdir(parents=True)
+        (self.ctx.dirty / "survey/raw/item").write_text("public")
+        self.assertTrue(spite.run_session(self.ctx, "survey", "saved", no_web=True)["ok"])
+        self.assertNotIn("discarded-fragment-393", json.dumps(self.server.requests[1]))
+
     def test_routing(self):
         with self.assertRaises(SystemExit):
             spite.run_session(self.ctx, "survey", "live")
@@ -132,7 +265,9 @@ class ProviderTests(unittest.TestCase):
             spite.run_session(self.ctx, "survey", "saved", no_web=True)
         self.assertFalse(self.server.requests)
         self.ctx.args.budget = None
-        self.server.calls = [call("Read", "survey/raw/item"), call("Write", "survey/observations.md", content="notes")]
+        self.server.calls = [call("Read", "survey/raw/item"),
+                             call("Write", "survey/observations.md", content="notes " * 50),
+                             call("Write", "survey/sources.csv", content="id,url,title,accessed,kind,access\nS1,file:survey/raw/item,Manual,2026-01-01,page,public\n")]
         (self.ctx.dirty / "survey/raw").mkdir(parents=True)
         (self.ctx.dirty / "survey/raw/item").write_text("public")
         self.assertTrue(spite.run_session(self.ctx, "survey", "saved", no_web=True)["ok"])
@@ -283,6 +418,74 @@ class ProviderTests(unittest.TestCase):
                 api.run("compatible", "m", policy, "role", "task")
             chat.assert_called_once()
 
+    def test_interface_scope(self):
+        clean = self.ctx.clean
+        guide = clean / "INTERFACE.md"
+        guide.write_text("Old guide")
+        path = self.ctx.state / "scans/latest.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        spite.save_json(path, {"blocking": [dict(file="INTERFACE.md", kind="copied-text", detail="old guide")]})
+        def attempt(ctx, role, task, repo, interface_only=False):
+            self.assertTrue(interface_only)
+            (repo / "INTERFACE.md").write_text(task)
+            if task == "extra":
+                (repo / "extra.py").write_text("extra")
+            return dict(ok=True, why=None)
+        with patch.object(spite, "run_session", side_effect=attempt):
+            for bad in ("extra", "Old guide", "Old, guide.", ""):
+                self.assertTrue(spite.staged_build(self.ctx, bad, interface_only=True)[1])
+                self.assertEqual(guide.read_text(), "Old guide")
+                self.assertFalse((clean / "extra.py").exists())
+            self.assertFalse(spite.staged_build(self.ctx, "New guide", interface_only=True)[1])
+            self.assertEqual(guide.read_text(), "New guide")
+
+    def test_survey_requires_both_outputs(self):
+        policy = dict(role="survey", tools=["Read", "Write"], max_requests=4)
+        def turn(name, path):
+            tool = call(name, path, **({"content": "data"} if name == "Write" else {}))
+            return {"finish_reason": "tool_calls", "message": {"tool_calls": [dict(tool, id=path)]}}
+        def save(policy, name, args, reads, writes):
+            (reads if name == "Read" else writes).add(args["path"])
+            return "OK"
+        done = {"finish_reason": "stop", "message": {"content": "done"}}
+        start = turn("Read", "survey/raw/input")
+        start["message"]["tool_calls"].extend(turn("Write", "survey/sources.csv")["message"]["tool_calls"])
+        with patch.object(api, "execute", side_effect=save), patch.object(api, "chat") as chat:
+            chat.side_effect = [start, done, turn("Write", "survey/observations.md"), done]
+            self.assertEqual(api.run("compatible", "m", policy, "role", "task"), "done")
+            self.assertEqual(chat.call_count, 4)
+
+    def test_missing_source_log_recovery(self):
+        root = self.ctx.dirty
+        raw = root / "survey/raw"
+        raw.mkdir(parents=True)
+        (raw / "input").write_text("source")
+        source = raw.parent / "sources.csv"
+        header = "id,url,title,accessed,kind,access\n"
+        source.write_text(header)
+        policy = dict(role="survey", tools=["Read", "Write"], max_requests=4,
+                      root=str(root), local_only=True, log=str(root / "ops.jsonl"),
+                      read_dirs=["survey"], read_files=[], write_dirs=["survey"], write_files=[])
+        invalid = header + "S1,file:survey/raw/input,Title, subtitle,2026-01-01,page,public"
+        args = {"path": "survey/sources.csv", "content": invalid}
+        self.assertIn("six CSV fields", api.execute(policy, "Write", args, set(), set()))
+        self.assertEqual(source.read_text(), header)
+        tools = [dict(call("Read", "survey/raw/input"), id="read"),
+                 dict(call("Write", "survey/observations.md", content="notes " * 50), id="log")]
+        start = dict(finish_reason="tool_calls", message=dict(tool_calls=tools))
+        done = dict(finish_reason="stop", message=dict(content="done"))
+        csv_text = header + 'S1,file:survey/raw/input,"Title, subtitle",2026-01-01,page,public'
+        finish = dict(finish_reason="stop", message=dict(content=csv_text))
+        with patch.object(api, "check_local"), patch.object(api, "chat") as chat:
+            chat.side_effect = [start, done, done, finish]
+            api.run("ollama-native", "local", policy, "role", "task")
+            self.assertNotIn("tools", chat.call_args.args[2])
+            self.assertEqual(source.read_text(), csv_text + "\n")
+            chat.side_effect = [start, done, done]
+            with self.assertRaisesRegex(api.SessionError, "Missing required survey output"):
+                api.run("ollama-native", "local", policy, "role", "task")
+            self.assertEqual(source.read_text(), csv_text + "\n")
+
     def test_build_discard(self):
         original = self.ctx.clean / "main.py"
         original.write_bytes(b"old")
@@ -339,6 +542,57 @@ class ProviderTests(unittest.TestCase):
         with patch.dict(os.environ, SPITE_OLLAMA_PORT="123@remote"):
             with self.assertRaises(ValueError):
                 api.endpoint("ollama", "m")
+
+    def test_benchmark_interface_repair(self):
+        for case in ("success", "repeated", "mixed", "execution"):
+            out = self.ctx.root / case
+            argv = ["benchmark", "--out", str(out), "--model", "local", "--interface-retries", "1",
+                    "--build-max-tokens", "6144"]
+            calls = []
+            def simulate(command, env):
+                calls.append(command)
+                if "build" in command or "test" in command:
+                    self.assertEqual(command[command.index("--max-tokens")+1], "6144")
+                else:
+                    self.assertNotIn("--max-tokens", command)
+                fail = False
+                if "test" in command:
+                    fail = case != "success" or sum("test" in c for c in calls) == 1
+                    scan = Path(command[command.index("--root")+1]) / ".spite/quillmetric/scans/latest.json"
+                    scan.parent.mkdir(parents=True, exist_ok=True)
+                    files = ["INTERFACE.md"] + (["main.py"] if case == "mixed" else [])
+                    spite.save_json(scan, {"blocking": [{"file": name} for name in files]})
+                    records = scan.parents[3] / "spite-spruce/records"
+                    records.mkdir(parents=True, exist_ok=True)
+                    spite.save_json(records / f"08-test-{len(calls)}.json",
+                                    {"checks": {"exit_code": int(case == "execution"), "diagnosis": "provenance"}})
+                return argparse.Namespace(returncode=int(fail))
+            with patch.object(sys, "argv", argv), patch.object(benchmark.subprocess, "run", simulate):
+                self.assertEqual(benchmark.main(), int(case != "success"))
+            report = spite.load_json(next(out.glob("words-*/benchmark.json")))
+            stages = [s["stage"] for s in report["stages"]]
+            self.assertEqual(stages.count("interface-repair"), int(case not in ("mixed", "execution")))
+            self.assertEqual(stages.count("test"), 1 if case in ("mixed", "execution") else 2)
+            self.assertEqual("verify" in stages, case == "success")
+            self.assertEqual(sum("--fix-interface" in c for c in calls), int(case not in ("mixed", "execution")))
+
+    def test_benchmark_sampling(self):
+        out = self.ctx.root / "sampling"
+        args = ["--model", "local", "--provider", "ollama-native"]
+        argv = ["benchmark", "--out", str(out), *args, "--temperature", "0"]
+        with patch.object(sys, "argv", argv), patch.object(benchmark.subprocess, "run") as worker:
+            worker.return_value.returncode = 1
+            self.assertEqual(benchmark.main(), 1)
+            command = worker.call_args.args[0]
+            self.assertEqual(command[command.index("--temperature")+1], "0.0")
+        root = next(out.glob("words-*"))
+        for setting in ([], ["--temperature", "0.2"], ["--temperature", "nan"],
+                        ["--temperature", "0", "--max-tokens", "4096"],
+                        ["--temperature", "0", "--build-max-tokens", "6144"]):
+            with patch.object(sys, "argv", ["benchmark", "--resume", str(root), *args, *setting]), \
+                    patch.object(benchmark.subprocess, "run") as worker, self.assertRaises(SystemExit):
+                benchmark.main()
+            worker.assert_not_called()
 
     def test_benchmark(self):
         out = self.ctx.root / "runs"
@@ -452,6 +706,85 @@ class ProviderTests(unittest.TestCase):
             spite.cmd_review(self.ctx)
         self.assertFalse(spite.latest_record(self.ctx.dirty, "review")["checks"]["automatic_correction"])
 
+    def test_interop_list(self):
+        spec = self.review_fixture() + "## 9. Interop literals\n"
+        for item in ("APP", "\x60\x60\x60\nAPP\n\x60\x60\x60", "~~~\nAPP\n~~~", "- \x60v2-tag\x60 and APP"):
+            self.assertTrue(spite.lint_crossing(self.ctx, spec + item)[0])
+        for item in ("none", "- \x60v2-tag\x60"):
+            self.assertFalse(spite.lint_crossing(self.ctx, spec + item)[0])
+
+    def test_passage_constraints(self):
+        line = "C3 (core). Use v2-tag twice with 2.5 and 2.5."
+        constraints = {"P1": api.line_constraints(line, ["v2-tag"])}
+        for bad in (line, " " + line, line.replace("C3", "C4"), line.replace("(core)", ""),
+                    line.replace("v2-tag", ""), line + " v2-tag",
+                    line.replace("2.5", "3"), line.replace(" and 2.5", "")):
+            with self.assertRaises(api.PassageMismatch):
+                api.passage_reply(json.dumps({"P1": bad}), ["P1"], constraints)
+
+    def test_passage_constraint_repair(self):
+        spec = self.review_fixture()
+        original = "C3 (core). Widget handles 2 files."
+        good = "C3 (core). Accept 2 files."
+        self.server.per_request = True
+        self.server.steps = [self.review_step(spec + original), ([], "done"),
+                             ([], json.dumps({"P1": good.replace("2", "two")})),
+                             ([], json.dumps({"P1": good})), self.audit_step("NONE"), ([], "done")]
+        spite.cmd_review(self.ctx)
+        feedback = self.server.requests[3][2]["messages"][-1]["content"]
+        self.assertIn("P1 changed numbers", feedback)
+        self.assertIn('P1 required numeric tokens (with repeats, no others): ["2"]', feedback)
+        self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(), spec + good)
+
+    def test_partial_passage_repair(self):
+        spec = self.review_fixture()
+        self.server.per_request = True
+        first = spec + "Widget left.\nWidget has 2 files."
+        self.server.steps = [self.review_step(first), ([], "done"),
+                             ([], json.dumps({"P1": "Left.", "P2": "Three files."})),
+                             ([], json.dumps({"P2": "There are 2 files."})),
+                             self.audit_step("NONE"), ([], "done")]
+        spite.cmd_review(self.ctx)
+        self.assertIn('["P2"]', self.server.requests[3][2]["messages"][-1]["content"])
+        self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(),
+                         spec + "Left.\nThere are 2 files.")
+
+    def test_retained_passage_repair(self):
+        spec = self.review_fixture()
+        source = "alpha beta gamma delta epsilon zeta eta theta"
+        (self.ctx.dirty / "survey/page").write_text(source)
+        first = spec + source
+        self.server.per_request = True
+        repeated = "New: " + source.upper().replace(" ", ", ")
+        self.server.steps = [self.review_step(first), ([], "done"),
+                             ([], json.dumps({"P1": repeated})), ([], json.dumps({"P1": "New description."})),
+                             self.audit_step("NONE"), ([], "done")]
+        spite.cmd_review(self.ctx)
+        self.assertIn("still copies", self.server.requests[3][2]["messages"][-1]["content"])
+        self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(), spec + "New description.")
+
+    def test_joint_passage_retry(self):
+        spec = self.review_fixture()
+        source = "alpha beta gamma delta epsilon zeta eta theta"
+        (self.ctx.dirty / "survey/page").write_text(source)
+        first = spec + "Widget counts.\nAlpha beta gamma delta\nepsilon zeta eta theta\nWidget ends."
+        self.server.per_request = True
+        self.server.steps = [self.review_step(first), ([], "done"),
+                             ([], json.dumps({"P1": "Count Widget.", "P2": "Start alpha beta gamma delta",
+                                              "P3": "epsilon zeta eta theta.", "P4": "End."})),
+                             ([], json.dumps({"P1": "Count.", "P2": "First set.", "P3": "Last set."})),
+                             self.audit_step("NONE"), ([], "done")]
+        spite.cmd_review(self.ctx)
+        feedback = self.server.requests[3][2]["messages"][-1]["content"]
+        self.assertIn("P1 retains a forbidden mark", feedback)
+        self.assertIn("P2 still copies", feedback)
+        self.assertIn(source, feedback)
+        self.assertNotIn("P1 must rephrase", feedback)
+        self.assertIn("P3 still copies", feedback)
+        self.assertNotIn("P4", feedback)
+        self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(),
+                         spec + "Count.\nFirst set.\nLast set.\nEnd.")
+
     def test_line_correction(self):
         spec = self.review_fixture()
         source = "alpha beta gamma delta epsilon zeta eta theta"
@@ -471,12 +804,17 @@ class ProviderTests(unittest.TestCase):
         spec = self.review_fixture()
         self.ctx.args.corrections = 2
         first = spec + "Widget left.\nWidget right."
-        self.server.steps = [self.review_step(first), ([], '{"P1":"Left.","P2":"Widget right."}'),
+        # A newly introduced overlap is found only by the full post-repair scan.
+        (self.ctx.dirty / "survey/page").write_text("alpha beta gamma delta epsilon zeta eta theta")
+        self.server.steps = [self.review_step(first),
+                             ([], '{"P1":"Left.","P2":"alpha beta gamma delta epsilon zeta eta theta"}'),
                              ([], '{"P1":"Right."}'), self.audit_step("NONE")]
         spite.cmd_review(self.ctx)
         saved = self.ctx.dirty / "spec/reviewed-spec.md"
         self.assertEqual(saved.read_text(), spec + "Left.\nRight.")
-        self.server.steps = [self.review_step(first), ([], '{"P1":"Widget A.","P2":"Widget B."}')]
+        (self.ctx.dirty / "survey/page").write_text("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi")
+        self.server.steps = [self.review_step(first),
+                             ([], '{"P1":"alpha beta gamma delta epsilon zeta eta theta","P2":"Also iota kappa lambda mu nu xi omicron pi"}')]
         with self.assertRaises(SystemExit):
             spite.cmd_review(self.ctx)
         self.assertEqual(spite.latest_record(self.ctx.dirty, "review")["checks"]["lint_failures"], 2)
@@ -500,6 +838,18 @@ class ProviderTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 spite.cmd_review(self.ctx)
             self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(), first)
+
+    def test_repeated_edits_keep_stop_limit(self):
+        policy = {"role": "builder", "tools": ["Edit"], "max_requests": 6}
+        edit = dict(call("Edit", "main.py", old="a", new="b"), id="x")
+        turn = {"finish_reason": "tool_calls", "message": {"tool_calls": [edit]}}
+        with patch.object(api, "execute", return_value="Expected a unique match"), \
+                patch.object(api, "chat", return_value=turn) as chat:
+            with self.assertRaisesRegex(api.SessionError, "Three identical"):
+                api.run("compatible", "m", policy, "role", "task")
+            self.assertEqual(chat.call_count, 3)
+            self.assertTrue(any("third repetition" in str(m.get("content")) for m in
+                                chat.call_args.args[2]["messages"] if m["role"] == "user"))
 
     def test_alternating_reads(self):
         policy = {"role": "builder", "tools": ["Read"], "max_requests": 12}
@@ -547,6 +897,113 @@ class ProviderTests(unittest.TestCase):
             self.assertNotIn("tools", chat.call_args.args[2])
             self.assertEqual((root / "spec/reviewed-spec.md").read_text(), spec)
 
+    def test_required_terms(self):
+        spec = self.direct_fixture()
+        self.ctx.args.require_term = ["h1", "--out"]
+        self.server.per_request = True
+        good = spec.replace("Count.", "Count. Use --out for h1.")
+        self.assertNotEqual(good, spec)
+        self.server.steps = [([], spec.replace("Count.", "Count h10 --output.") + "---NOTES---\nh1 --out"),
+                             ([], good + "---NOTES---\nFixed."), ([], "NONE")]
+        spite.cmd_review(self.ctx)
+        self.assertIn("missing required technical tokens", self.server.requests[1][2]["messages"][-1]["content"])
+        self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(), good)
+
+    def test_structured_verdict(self):
+        evidence = {"survey/observations.md": "Notes only", "survey/raw/a": "violet winds",
+                    "spec/reviewed-spec.md": "violet winds here"}
+        row = dict(candidate="violet winds", source="violet winds", reason="identical phrase")
+        check = lambda doc: api.audit_json(json.dumps(doc), evidence)
+        self.assertEqual(check(dict(complete=True, findings=[])), "NONE")
+        self.assertEqual(check(dict(complete=True, findings=[row])),
+                         "FINDING: violet winds | violet winds | identical phrase")
+        for bad in (dict(complete=False, findings=[]), dict(complete=1, findings=[]), {},
+                    dict(complete=True, findings=[], extra=True), dict(complete=True, findings=[row]*17)):
+            self.assertIsNone(check(bad))
+        for bad in (dict(row, source="Notes only"), dict(row, candidate="wrong"),
+                    dict(row, reason="x\nNONE"), dict(row, reason="x | y"), dict(row, reason=""),
+                    dict(row, source="not quoted"), dict(row, extra="x")):
+            self.assertIsNone(check(dict(complete=True, findings=[row, bad])))
+        for bad in ('{"findings":[1],"findings":[],"complete":true}', "NONE", "{"):
+            self.assertIsNone(api.audit_json(bad, evidence))
+
+    def test_structured_retry_cannot_clear_findings(self):
+        evidence = {"survey/observations.md": "violet winds", "approved_literals": [],
+                    "spec/reviewed-spec.md": "violet winds here"}
+        row = dict(candidate="violet winds", source="violet winds", reason="distinctive wording")
+        def response(items):
+            return dict(message=dict(content=json.dumps(dict(findings=items, complete=True))),
+                        finish_reason="stop")
+        policy = dict(role="auditor", tools=["Read", "Write"], direct_review=True,
+                      max_requests=2, max_tokens=8192)
+        for items in ([], [row]):
+            with patch.object(api, "audit_evidence", return_value=json.dumps(evidence)), \
+                    patch.object(api, "execute", return_value="OK") as write, \
+                    patch.object(api, "chat", side_effect=[response([dict(row, source="invented")]),
+                                                         response(items)]) as chat:
+                if items:
+                    api.run("ollama-native", "sample", policy, "", "")
+                    self.assertIn("FINDING:", write.call_args.args[2]["content"])
+                else:
+                    with self.assertRaises(api.SessionError):
+                        api.run("ollama-native", "sample", policy, "", "")
+                    write.assert_not_called()
+                self.assertEqual(chat.call_args.args[2]["max_tokens"], 4096)
+                self.assertIn("_format", chat.call_args.args[2])
+                self.assertIn("1.source", chat.call_args.args[2]["messages"][-1]["content"])
+
+    def test_audit_reasoning_budget(self):
+        evidence = {"survey/observations.md": "sample", "approved_literals": [],
+                    "spec/reviewed-spec.md": "independent"}
+        answer = dict(message=dict(content='{"complete":true,"findings":[]}'), finish_reason="stop")
+        for think, limit, expected in (("low", 16384, 4096), ("medium", 16384, 8192), ("high", 2048, 2048)):
+            policy = dict(role="auditor", tools=["Read", "Write"], direct_review=True,
+                          max_requests=1, max_tokens=limit, ollama_think=think)
+            with patch.object(api, "audit_evidence", return_value=json.dumps(evidence)), \
+                    patch.object(api, "execute", return_value="OK"), \
+                    patch.object(api, "chat", return_value=answer) as chat:
+                api.run("ollama-native", "sample", policy, "", "")
+                self.assertEqual(chat.call_args.args[2]["max_tokens"], expected)
+
+    def test_direct_feedback(self):
+        spec = self.direct_fixture()
+        self.server.per_request = True
+        bad = spec.replace("C2 (core)", "C2") + "---NOTES---\nPrivate rejected reply."
+        self.server.steps = [([], bad), ([], spec + "---NOTES---\nUpdated."), ([], "NONE")]
+        spite.cmd_review(self.ctx)
+        repair = self.server.requests[1][2]["messages"][-1]["content"]
+        self.assertIn("checklist IDs or core flags differ", repair)
+        self.assertIn("C2 (core).", repair)
+        self.assertNotIn("Private rejected reply", repair)
+        self.assertEqual(spite.latest_record(self.ctx.dirty, "review")["result"], "pass")
+
+    def test_direct_reviewer_length_retry(self):
+        spec = self.direct_fixture()
+        self.server.per_request = True
+        self.server.finishes = ["length"]
+        self.server.steps = [([], "discarded-review-308"), ([], spec + "---NOTES---\nPrivate changes."), ([], "NONE")]
+        spite.cmd_review(self.ctx)
+        self.assertEqual(len(self.server.requests), 3)
+        self.assertNotIn("discarded-review-308", str(self.server.requests[1:]))
+        self.assertEqual(spite.latest_record(self.ctx.dirty, "review")["result"], "pass")
+
+    def test_structured_review(self):
+        evidence = {"spec/draft-spec.md": "C1 (core). Read\nC2. Export", "approved_literals": ["v2-tag"]}
+        data = dict(behavior="Read", interchange="format v2-tag", examples="streak(1,1,[1])=1",
+                    checks={"C2": "Export", "C1": "Read"}, notes="Changed.")
+        self.assertEqual(api.review_schema(evidence)["properties"]["checks"]["required"], ["C1", "C2"])
+        raw = json.dumps(data)
+        spec, notes = api.review_reply(api.render_review(raw, evidence), evidence, ["v2-tag"])
+        self.assertIn("C1 (core). Read\nC2. Export", spec)
+        self.assertNotIn("Changed.", spec)
+        self.assertEqual(notes.strip(), "Changed.")
+        for invalid in [dict(checks={"C1": "Read"}), dict(extra="x"), dict(interchange="no tag"),
+                        dict(behavior=None), dict(notes=" "), dict(checks={"C1": "X\nY", "C2": "Y"})]:
+            with self.assertRaises(api.ReviewMismatch):
+                api.render_review(json.dumps({**data, **invalid}), evidence)
+        with self.assertRaises(api.ReviewMismatch):
+            api.render_review('{"notes":"x",' + raw[1:], evidence)
+
     def test_direct_review(self):
         spec = self.direct_fixture()
         (self.ctx.dirty / "spec/reviewed-spec.md").write_text("stale answer")
@@ -564,6 +1021,31 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("draft-spec.md", self.server.requests[1][2]["messages"][1]["content"])
         self.assertEqual((self.ctx.dirty / "spec/reviewed-spec.md").read_text(), spec)
         self.assertEqual(spite.latest_record(self.ctx.dirty, "review")["result"], "pass")
+
+    def test_direct_audit_passage_recheck(self):
+        spec = self.direct_fixture()
+        self.ctx.args.corrections = 2
+        first = spec + "Widget left.\nWidget right.\n"
+        self.server.steps = [([], first + "---NOTES---\nPrivate."),
+                             ([], json.dumps({"P1": "Count files.", "P2": "Print result."})),
+                             ([], "FINDING: Count files. | full manual | similar wording"),
+                             ([], json.dumps({"P1": "Calculate file totals."})),
+                             ([], "NONE")]
+        spite.cmd_review(self.ctx)
+        self.assertFalse(self.server.steps)
+        saved = (self.ctx.dirty / "spec/reviewed-spec.md").read_text()
+        self.assertEqual(saved, spec + "Calculate file totals.\nPrint result.\n")
+        self.assertNotIn("Print result.", str(self.server.requests[3]))
+        self.assertIn("Calculate file totals.", str(self.server.requests[4]))
+        self.assertEqual(spite.latest_record(self.ctx.dirty, "review")["result"], "pass")
+
+    def test_excerpt_boundaries(self):
+        for text in ("nonempty", "prefixnone", "none_suffix", "none\u00e9"):
+            self.assertFalse(api.quoted_passage("none", text))
+        self.assertTrue(api.quoted_passage("none", "# Input: `none`."))
+        self.assertTrue(api.quoted_passage("--opt", "tool --opt=value"))
+        evidence = {"spec/reviewed-spec.md": "none", "survey/observations.md": "nonempty"}
+        self.assertFalse(api.audit_quotes("FINDING: none | none | same word", evidence))
 
     def test_direct_audit_quotes(self):
         evidence = {"spec/reviewed-spec.md": "A unique phrase.", "survey/raw/page": "unique phrase",
@@ -588,11 +1070,22 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("Preserve all findings", str(self.server.requests[2]))
         self.assertIn("second reader:", (self.ctx.dirty / "spec/lint-report.txt").read_text())
 
+    def test_plain_none_marker(self):
+        spec = "## Interchange formats\nC1 (core). Read.\n## Interop literals\n"
+        evidence = {"spec/draft-spec.md": spec, "approved_literals": []}
+        suffix = "\n---NOTES---\nChecked."
+        with self.assertRaisesRegex(api.ReviewMismatch, "plain none"):
+            api.review_reply(spec + "`none`" + suffix, evidence)
+        self.assertIn("none", api.review_reply(spec + "none" + suffix, evidence)[0])
+        evidence["approved_literals"] = ["none"]
+        self.assertIn("`none`", api.review_reply(spec + "`none`" + suffix, evidence)[0])
+
     def test_direct_invalid(self):
         spec = self.direct_fixture()
         evidence = {"spec/draft-spec.md": spec, "approved_literals": ["v2-tag"]}
         for bad in (spec.replace("C2", "C1"), spec.replace("(core)", ""), spec.replace("v2-tag", ""),
-                    spec.replace("Interchange", "Formats"), spec + "C3. Added"):
+                    spec.replace("Interchange", "Formats"), spec + "C3. Added",
+                    spec + "## Interop literals\n~~~\nv2-tag\n~~~"):
             with self.assertRaises(ValueError):
                 api.review_reply(bad + "\n---NOTES---\nChanges.", evidence)
         self.server.steps = [([], spec)] * 3
@@ -741,7 +1234,7 @@ None.
 C1 (core). Given two words, print 2.
 
 ## 9. Interop literals
-none
+- `pebblecount-export`
 """
         tests = """from pathlib import Path
 import subprocess
@@ -751,6 +1244,8 @@ class Count(unittest.TestCase):
     def test_c1(self):
         for name in (".git", "records", "provenance", "PROVENANCE.md"):
             self.assertFalse(Path(name).exists())
+        from count import FORMAT
+        self.assertEqual(FORMAT, "wiretoken0001")
         output = subprocess.check_output(["python", "count.py", "red", "green"])
         self.assertEqual(output.strip(), b"2")
 """
@@ -766,7 +1261,7 @@ class Count(unittest.TestCase):
             step("spec/draft-spec.md", {"spec/reviewed-spec.md": spec, "spec/reviewer-notes.md": "OK"}),
             step(["spec/reviewed-spec.md", "survey/observations.md"], {"spec/audit-findings.md": "NONE"}),
             step("spec.md", reply="GUESS: unknown | 0 | common behaviour"),
-            step(frozen, {"count.py": "import sys\nprint(len(sys.argv) - 1)\n", "INTERFACE.md": "python count.py WORD ..."}),
+            step(frozen, {"count.py": "import sys\nFORMAT = 'wiretoken0001'\nprint(len(sys.argv) - 1)\n", "INTERFACE.md": "python count.py WORD ..."}),
             step([frozen, "INTERFACE.md"], {"tests/test_count.py": tests}),
             step([frozen, "INTERFACE.md"], {"README.md": "# Totaler\nRun python count.py with the desired arguments."}),
         ]
@@ -803,6 +1298,7 @@ class Count(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 run("freeze", "demo")
             reviewed.write_bytes(old)
+            boundary = len(self.server.requests)
             run("freeze", "demo")
             self.server.steps.insert(0, step(frozen, {"scratch.py": "partial"}))
             with self.assertRaises(SystemExit):
@@ -814,6 +1310,12 @@ class Count(unittest.TestCase):
             self.assertFalse(self.server.steps)
             clean = root / "spite-tally"
             self.assertTrue(spite.sc.verify_bundle(clean)[0])
+            model_requests = json.dumps(self.server.requests[boundary:])
+            self.assertIn("wiretoken0001", model_requests)
+            self.assertNotIn("pebblecount-export", model_requests)
+            self.assertIn("pebblecount-export", (clean / "count.py").read_text())
+            self.assertIn("pebblecount-export", (clean / "tests/test_count.py").read_text())
+            self.assertNotIn("wiretoken", (clean / "provenance/frozen-spec.md").read_text())
             run("update", "demo")
             updated = spec.replace("two words, print 2", "three words, print 3")
             delta = "Changed C1: use three arguments."
@@ -847,6 +1349,19 @@ class Count(unittest.TestCase):
         self.assertTrue(spite.latest_record(clean, "test")["checks"]["sandboxed"])
         ok, info = spite.sc.verify_bundle(clean / "provenance")
         self.assertTrue(ok, info)
+        impact = spite.latest_record(clean, "test")["checks"]["requirement_coverage"]["update"]
+        self.assertIn("C1", impact["changed"])
+        self.assertFalse(impact["affected_without_test"])
+        with tempfile.TemporaryDirectory() as isolated:
+            export = Path(isolated) / "bundle"
+            shutil.copytree(clean / "provenance", export)
+            cmd = [sys.executable, "-I", str(export / "verify.py")]
+            result = subprocess.run(cmd, cwd=isolated, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            (export / "frozen-spec.md").write_text("modified")
+            result = subprocess.run(cmd, cwd=isolated, capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"PROBLEMS FOUND", result.stdout)
         published_delta = clean / "provenance/frozen-delta.md"
         self.assertTrue(published_delta.is_file())
         published_delta.write_text("changed after release")
@@ -856,11 +1371,19 @@ class Count(unittest.TestCase):
         self.assertEqual(set(starts), {"mock-a", "mock-b", "mock-audit"})
         for _, _, payload in self.server.requests:
             if payload["model"] == "mock-b":
-                self.assertNotIn("Pebblecount", json.dumps(payload))
+                self.assertNotIn("pebblecount", json.dumps(payload).lower())
                 self.assertNotIn("test-token", json.dumps(payload))
 
         # Run the benchmark CLI through the local scripted server too.
         self.server.steps = initial.copy()
+        plain = spec.replace("- `pebblecount-export`", "none")
+        self.server.steps[1] = step("survey/observations.md", {"spec/draft-spec.md": plain})
+        self.server.steps[2] = step("spec/draft-spec.md",
+                                    {"spec/reviewed-spec.md": plain, "spec/reviewer-notes.md": "OK"})
+        self.server.steps[5] = step(frozen, {"count.py": "import sys\nprint(len(sys.argv) - 1)\n",
+                                             "INTERFACE.md": "python count.py WORD ..."})
+        plain_tests = tests.replace('        from count import FORMAT\n        self.assertEqual(FORMAT, "wiretoken0001")\n', '')
+        self.server.steps[6] = step([frozen, "INTERFACE.md"], {"tests/test_count.py": plain_tests})
         self.server.steps[0] = step("survey/raw/help.md", {"survey/observations.md": notes,
             "survey/sources.csv": "id,url,title,accessed,kind,access\nS1,https://example.test,Help,2026-01-01,docs,public\n"})
         out = self.ctx.root / "benchmark"
