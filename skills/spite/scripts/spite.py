@@ -3618,6 +3618,7 @@ scripts/benchmark.py
 scripts/spite_acceptance.py
 scripts/qualify.py
 scripts/qualify_update.py
+scripts/rehearse.py
 scripts/selftest_api.py
 scripts/selftest_guard.py
 scripts/selftest_isolation.py

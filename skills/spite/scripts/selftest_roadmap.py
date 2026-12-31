@@ -16,6 +16,8 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import spite
 import qualify
+import rehearse
+import hashlib
 import benchmark
 import spite_run
 import spite_updates as updates
@@ -652,6 +654,43 @@ updates.record_start(ctx,spite,{"update_cycle":{}},{"previous_release_record_sha
         with self.assertRaises(SystemExit):
             spite.main(args + [str(dest)])
         self.assertFalse(dest.exists())
+
+    def test_rehearsal_install(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            spite.cmd_package(argparse.Namespace(out=self.root / "build"))
+        archive = self.root / "build/spite.skill"
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        report = rehearse.rehearse(archive, digest, self.root / "install dir", True)
+        self.assertEqual(report["mode"], "install-only")
+        self.assertTrue(report["reproduced"])
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            rehearse.install(archive, "0" * 64, self.root)
+        with zipfile.ZipFile(archive, "a") as package:
+            package.writestr("../unexpected", "changed")
+        with self.assertRaisesRegex(ValueError, "checkout"):
+            rehearse.install(archive, hashlib.sha256(archive.read_bytes()).hexdigest(), self.root)
+        self.assertFalse((self.root / "temporary profile").exists())
+        with patch.object(sys, "argv", ["rehearse.py", str(archive), "--sha256", digest,
+                                       "--out", str(archive)]), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exc:
+                rehearse.main()
+            self.assertEqual(exc.exception.code, 2)
+
+    def test_previous_archive_pin(self):
+        previous = self.root / "previous.skill"
+        with zipfile.ZipFile(previous, "w") as archive:
+            archive.writestr("spite/scripts/spite.py", "raise SystemExit(0)")
+        with self.assertRaisesRegex(ValueError, "published 0.8.0"):
+            rehearse.install_previous(previous, self.root)
+        self.assertFalse((self.root / "previous").exists())
+        with self.assertRaisesRegex(ValueError, "full pipeline"):
+            rehearse.rehearse(previous, "bad", self.root, True, previous)
+
+    def test_rehearsal_verdict(self):
+        for status, output in [(125, b"RESULT: PROBLEMS FOUND"), (1, b""), (0, b"RESULT: consistent")]:
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], status, output)):
+                with self.assertRaises(ValueError):
+                    rehearse.run([], self.root, {}, reject=True)
 
     def test_reproducible_package(self):
         source = self.root / "spite"

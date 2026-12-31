@@ -216,3 +216,18 @@ For new freezes, SPITE gives the blind reader and clean-side models a neutral co
 Use exact, case-sensitive protocol strings. Supported bindings contain 3 to 128 ASCII letters, digits, dots, underscores or hyphens and begin with a letter or digit. Keep each value intact, separate from other identifier characters. Overlapping values, reserved token collisions, changes of case and identifiers in filenames stop processing. Use a fresh review and freeze when changing approvals. Keep prior identifiers approved while they remain in the workspace.
 
 The freeze record contains the approved bindings and the hash of the specification visible to models. The standalone verifier reconstructs that view. These substitutions protect runner-managed model sessions only. People and tools with direct filesystem access can read the original identifiers. Existing freezes keep their original behavior. Review them before continuing an older project.
+
+## Release rehearsal
+
+From the skill directory of a trusted checkout, build the archive and run the matching rehearsal script. Replace DIGEST with the expected SHA-256 from the trusted build.
+
+```sh
+python -I scripts/spite.py package --out build
+python -I scripts/rehearse.py build/spite.skill --sha256 DIGEST --out rehearsal.json
+```
+
+The script checks the digest and reproduces the archive from source before extracting it into a temporary profile. It runs the installed CLI and rebuilds the archive byte for byte. Add `--install-only` to stop there. On Unix this also exercises the executable launcher. The optional JSON report requires a new file and records successful checks only.
+
+The full run needs Git, Docker and a locally available `python:3.12-slim` image. A scripted loopback provider drives a synthetic release. The rehearsal previews the migration, copies the workspace, releases an update there and checks rollback to the original. It checks the predecessor record and compares historical records. Separate network-disabled containers verify each export and reject a deliberately changed copy. No model credentials are needed. Live provider qualification is separate.
+
+To exercise an upgrade, add `--previous path/to/0.8.0/spite.skill` to the full command. Download the [0.8.0 asset](https://github.com/neitzert/SPITE/releases/download/v0.8.0/spite.skill) separately. The rehearsal checks the pinned release digest before extracting or running the old CLI. That CLI creates the first release. The candidate handles migration, the second release and rollback checks. The report includes both archive digests. Omit `--previous` to exercise the candidate from start to finish.

@@ -1312,7 +1312,7 @@ class ProviderTests(unittest.TestCase):
     def test_planned_update(self):
         self.pipeline(True)
 
-    def pipeline(self, planned):
+    def pipeline(self, planned, rehearsal=None, previous_cli=None):
         """Use real CLI steps and a deterministic Chat Completions server."""
         def step(source, outputs=None, reply="done"):
             calls = [call("Read", p) for p in (source if isinstance(source, list) else [source])]
@@ -1375,7 +1375,14 @@ class Count(unittest.TestCase):
             (pages / "retired.md").write_text("Old page")
 
         def run(*args):
-            spite.main(["--root", str(root), *args])
+            cli_args = ["--root", str(root), *args]
+            if previous_cli is None:
+                spite.main(cli_args)
+            else:
+                result = subprocess.run([sys.executable, "-IB", str(previous_cli), *cli_args],
+                                        stdin=subprocess.DEVNULL, timeout=120)
+                if result.returncode:
+                    raise SystemExit(result.returncode)
 
         with patch.dict(os.environ, SPITE_PROVIDER="", SPITE_MODEL=""):
             run("--provider", "compatible", "--model", "mock-a", "demo", "demo")
@@ -1420,6 +1427,17 @@ class Count(unittest.TestCase):
             self.assertIn("pebblecount-export", (clean / "count.py").read_text())
             self.assertIn("pebblecount-export", (clean / "tests/test_count.py").read_text())
             self.assertNotIn("wiretoken", (clean / "provenance/frozen-spec.md").read_text())
+            if rehearsal is not None:
+                shutil.copytree(clean / "provenance", rehearsal / "first")
+                previous_cli = None
+                source_workspace = root
+                moved = root.parent / "migrated workspace"
+                run("migrate", "demo", "--to", str(moved), "--plan")
+                self.assertFalse(moved.exists())
+                run("migrate", "demo", "--to", str(moved))
+                root = moved
+                clean = root / "spite-tally"
+                reviewed = root / "spite-demo-dirty/spec/reviewed-spec.md"
             if planned:
                 dirty = root / "spite-demo-dirty"
                 config = dirty / "spite.json"
@@ -1563,6 +1581,11 @@ class Count(unittest.TestCase):
         impact = spite.latest_record(clean, "test")["checks"]["requirement_coverage"]["update"]
         self.assertIn("C1", impact["changed"])
         self.assertFalse(impact["affected_without_test"])
+        if rehearsal is not None:
+            shutil.copytree(clean / "provenance", rehearsal / "second")
+            spite.main(["--root", str(source_workspace), "migrate", "demo", "--to", str(root), "--check-rollback"])
+            self.assertTrue(spite.sc.verify_bundle(source_workspace / "spite-tally")[0])
+            return
         with tempfile.TemporaryDirectory() as isolated:
             export = Path(isolated) / "bundle"
             shutil.copytree(clean / "provenance", export)

@@ -1,4 +1,6 @@
-# SPITE 0.8.0
+# SPITE 0.9.0
+
+**[Release rehearsal](skills/spite/references/assisted.md#release-rehearsal)** Test a package in a temporary skill directory, migrate a sample workspace and verify its original and updated exports offline.
 
 **[Workspace migration](skills/spite/references/assisted.md#copy-a-workspace)** Preview a migration with `spite --root ORIGINAL migrate TARGET --to COPY --plan`. The original stays in place.
 
@@ -69,7 +71,7 @@ On one local Ollama configuration, three consecutive habits runs finished in 218
 
 ## Install
 
-Download [spite.skill for 0.8.0](https://github.com/neitzert/SPITE/releases/download/v0.8.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v0.8.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
+Download [spite.skill for 0.9.0](https://github.com/neitzert/SPITE/releases/download/v0.9.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v0.9.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
 
 **In Codex.** Copy `skills/spite` to `~/.agents/skills/spite`, start a new session and type `$spite help`. Codex coordinates the steps. Select a role provider separately.
 
