@@ -440,18 +440,92 @@ updates.record_start(ctx,spite,{"update_cycle":{}},{"previous_release_record_sha
         session = dict(requests=4, model="private", output_tokens=120, cost_usd=0.005)
         state = dict(status="verified", events=[dict(stage="build", exit=0, action="ready", seconds=5,
                                                      sessions=[session])])
-        view = roadmap.render(state, spite_run.summary)
+        view = roadmap.render(dict(roadmap.run_view(state), releases=[], isolation={}, updating=False,
+                                   working_tree="clean", opening_interrupted=False, next_action="Review"))
         self.assertIn("USD 0.005000", view)
         self.assertNotIn("private", view)
         state["status"] = state["events"][0]["stage"] = "<script>private</script>"
         session.pop("cost_usd")
-        view = roadmap.render(state, spite_run.summary)
+        view = roadmap.render(dict(roadmap.run_view(state), releases=[], isolation={}, updating=False,
+                                   working_tree="clean", opening_interrupted=False, next_action="Review"))
         self.assertNotIn("private", view)
         self.assertNotIn("USD", view)
         self.assertNotIn("<script", view)
         self.ctx.args.out = self.ctx.clean / "dashboard.html"
         with self.assertRaises(SystemExit):
-            roadmap.dashboard(self.ctx, spite_run.summary)
+            roadmap.dashboard(self.ctx, spite)
+
+    def test_combined_dashboard(self):
+        secret = "<script>PRIVATE_TOKEN /synthetic/operator/source.txt</script>"
+        state = dict(status=secret, next=secret, events=[
+            dict(stage=secret, seconds=3, exit=0, action=secret,
+                 sessions=[dict(requests=1, output_tokens=60, eval_duration_ns=2000000000,
+                                model=secret, error=secret, source=secret)])])
+        spite.save_json(self.ctx.state / "run.json", state)
+        spite.save_json(self.ctx.clean / "spite.json", {})
+        spite.save_json(self.ctx.dirty / "spite.json", dict(clean_dir="product", auto_push=True))
+        for ext in ("html", "json"):
+            path = self.root / ("summary." + ext)
+            args = ["--root", str(self.root), "dashboard", "sample", "--out", str(path)]
+            with patch.object(spite, "anchor") as anchor:
+                spite.main(args)
+                anchor.assert_not_called()
+            text = path.read_text(encoding="utf-8")
+            for marker in ("PRIVATE_TOKEN", "operator/source", "<script", str(self.root), "sample"):
+                self.assertNotIn(marker, text)
+            self.assertIn("Review the project gate", text)
+            self.assertIn("separate roots", text)
+            with self.assertRaises(SystemExit):
+                spite.main(args)
+            self.assertEqual(path.read_text(encoding="utf-8"), text)
+        data = json.loads(text)
+        self.assertEqual(data["metrics"]["decode_tps"], 30)
+        self.assertEqual(data["events"][0]["stage"], "other")
+        self.assertEqual(data["status"], "unavailable")
+
+    def test_dashboard_without_assisted_run(self):
+        spite.save_json(self.ctx.clean / "spite.json", {})
+        data = roadmap.snapshot(self.ctx, spite)
+        self.assertIsNone(data["metrics"]["requests"])
+        self.assertEqual(data["releases"], [])
+        self.assertFalse(data["isolation"]["export verification"])
+        self.assertFalse((self.ctx.state / "run.json").exists())
+        for folder in (self.ctx.state, self.ctx.clean, self.ctx.dirty):
+            self.ctx.args.out = folder / "blocked.json"
+            with self.assertRaises(SystemExit):
+                roadmap.dashboard(self.ctx, spite)
+
+    def test_dashboard_working_tree(self):
+        spite.save_json(self.ctx.clean / "spite.json", {})
+        (self.ctx.clean / ".git").mkdir()
+        for code, output, state in ((0, "", "clean"), (0, "?? secrets.env\0", "modified"),
+                                    (0, "M  secrets.env\0", "modified"), (1, "", "unavailable")):
+            result = subprocess.CompletedProcess([], code, output, "private-error")
+            with self.subTest(state=state), patch.object(spite, "git", return_value=result), \
+                    patch.object(spite_run, "decide", return_value=(None, "verify")):
+                data = roadmap.snapshot(self.ctx, spite)
+                self.assertEqual(data["working_tree"], state)
+                if state == "modified":
+                    self.assertIn("uncommitted", data["next_action"])
+                for view in (json.dumps(data), roadmap.render(data)):
+                    self.assertNotIn("secrets.env", view)
+                    self.assertNotIn("private-error", view)
+                    self.assertIn(state, view)
+        with patch.object(spite, "git", side_effect=FileNotFoundError):
+            self.assertEqual(roadmap.working_tree(self.ctx.clean, spite), "unavailable")
+
+    def test_dashboard_decisions(self):
+        spite.save_json(self.ctx.clean / "spite.json", {})
+        for reason, expected in (("freeze", "before freezing"), ("qa", "Answer"),
+                                 ("verify", "Check Git access"), ("failed test", "Diagnose")):
+            with self.subTest(reason=reason), patch.object(spite_run, "decide", return_value=(None, reason)):
+                self.assertIn(expected, roadmap.workspace_view(self.ctx, spite, "waiting")["next_action"])
+        self.assertIn("active run", roadmap.workspace_view(self.ctx, spite, "running")["next_action"])
+        self.ctx.args.out = self.root / "invalid.json"
+        (self.ctx.state / "run.json").write_text("invalid")
+        with self.assertRaises(SystemExit):
+            roadmap.dashboard(self.ctx, spite)
+        self.assertFalse(self.ctx.args.out.exists())
 
     def test_release_order(self):
         path = self.root / "first.json"

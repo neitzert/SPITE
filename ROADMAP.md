@@ -72,13 +72,18 @@ Two live update trials and eight fresh single-release builds passed on the same 
 
 Keep explicit operator decisions on approved sources, freeze and publication. Automated polling and publishing are outside this milestone. A change to a page does not itself prove a behavior change.
 
+## 0.7 local dashboard
+
+Version 0.7.0 combines release history, update state, next action, product working tree status, isolation evidence and assisted performance in offline HTML and JSON. Manual workspaces can export a snapshot without an assisted run. A dashboard export never triggers automatic backup. Tests cover private text, malformed state, protected destinations, stale evidence, interrupted startup and interrupted release closure. Publication guidance requires both a clean working tree and passing evidence.
+
+Version 0.7.0 passed both live update trials and eight consecutive fresh builds using local Ollama and Docker. All twelve exports verified independently. Both dashboard formats matched the evidence for all ten workspaces.
+
 ## Follow-up work
 
 The release includes Docker boundary checks, saved-input comparison, update coverage checks, offline dashboards, release-chain verification and deterministic packaging. Custom sandbox isolation depends on the operator. Additional platform and CLI worker tests remain open.
 
 | Milestone | Test for completion |
 | --- | --- |
-| 0.7 Local dashboard | Combine existing run and isolation summaries. Show the next manual action and current release. Test that exports omit source excerpts, paths and credentials. |
 | 0.8 Migration and recovery | Migrate copies of older workspaces. Interrupt and resume each supported stage. Verify unchanged historical evidence and test rollback. |
 | 0.9 Release rehearsal | Install the reproducible package on supported platforms, exercise a fresh release and an upgrade, then independently verify exports without a model or network. |
 | 1.0 Stable release | Test migrations, recovery, reproducible packaging and independent provenance verification on supported platforms. |

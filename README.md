@@ -1,6 +1,8 @@
-# SPITE 0.6.1
+# SPITE 0.7.0
 
-**Stable release** [Download 0.6.1](https://github.com/neitzert/SPITE/releases/tag/v0.6.1). If update startup stops before saving its configuration, repeat the original update command. Version 0.6.1 blocks further processing until that approval is restored.
+**[Local dashboard](skills/spite/references/assisted.md#offline-dashboard)** Run `spite dashboard TARGET --out summary.html` to see the current release, product working tree, next action, isolation checks and assisted performance. Use `--out summary.json` for the same data in scripts.
+
+If update startup stops before saving its configuration, repeat the original update command. Version 0.6.1 blocks further processing until that approval is restored.
 
 Version 0.6 adds [planned updates from saved pages](skills/spite/references/assisted.md#plan-a-saved-page-update). Preview a complete replacement with `spite update TARGET --from-dir PAGES --plan` before opening an update cycle. Use `spite update TARGET --recover` after an interrupted survey replacement or release closure. Added and changed checklist items require new test evidence, and the full suite must pass.
 
@@ -65,7 +67,7 @@ On one local Ollama configuration, three consecutive habits runs finished in 218
 
 ## Install
 
-Download [spite.skill for 0.6.1](https://github.com/neitzert/SPITE/releases/download/v0.6.1/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v0.6.1). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
+Download [spite.skill for 0.7.0](https://github.com/neitzert/SPITE/releases/download/v0.7.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v0.7.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
 
 **In Codex.** Copy `skills/spite` to `~/.agents/skills/spite`, start a new session and type `$spite help`. Codex coordinates the steps. Select a role provider separately.
 

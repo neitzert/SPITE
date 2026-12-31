@@ -1454,6 +1454,10 @@ class Count(unittest.TestCase):
                 with patch.object(spite.updates, "atomic", side_effect=InterruptedError), self.assertRaises(InterruptedError):
                     run(*args, "--expect", plan["approval"])
                 self.assertEqual(config.read_bytes(), before)
+                run("dashboard", "demo", "--out", str(root / "opening.json"))
+                opening = json.loads((root / "opening.json").read_bytes())
+                self.assertTrue(opening["opening_interrupted"])
+                self.assertIn("Repeat the original update", opening["next_action"])
                 with self.assertRaisesRegex(SystemExit, "Repeat the original update"):
                     run("survey", "demo", "--from-dir", str(pages))
                 with self.assertRaisesRegex(SystemExit, "Repeat the original update"):
@@ -1524,12 +1528,32 @@ class Count(unittest.TestCase):
                 with patch.object(spite.spite_optimize, "atomic", interrupted), self.assertRaises(InterruptedError):
                     run(*emit_args)
                 self.assertIn("update_cycle", json.loads(config.read_bytes()))
+                run("dashboard", "demo", "--out", str(root / "before.json"))
+                before = json.loads((root / "before.json").read_bytes())
+                self.assertIn("--recover", before["next_action"])
                 run("update", "demo", "--recover")
                 self.assertNotIn("update_cycle", json.loads(config.read_bytes()))
                 self.assertEqual(len([r for r in spite.records_of(clean, "emit") if r["result"] == "pass"]), 2)
             else:
                 run(*emit_args)
             self.assertEqual(spite.latest_record(clean, "emit")["checks"]["update_number"], 2)
+            run("dashboard", "demo", "--out", str(root / "summary.json"))
+            view = json.loads((root / "summary.json").read_bytes())
+            self.assertEqual(view["releases"], [{"number": 1, "updated": False}, {"number": 2, "updated": True}])
+            self.assertFalse(view["updating"])
+            self.assertTrue(view["isolation"]["export verification"])
+            self.assertNotIn("--recover", view["next_action"])
+            self.assertEqual(view["working_tree"], "clean")
+            self.assertFalse(view["opening_interrupted"])
+            extra = clean / "untracked-private-note.txt"
+            extra.write_text("synthetic")
+            run("dashboard", "demo", "--out", str(root / "drift.json"))
+            drift = json.loads((root / "drift.json").read_bytes())
+            self.assertEqual(drift["isolation"], view["isolation"])
+            self.assertEqual(drift["working_tree"], "modified")
+            self.assertIn("uncommitted", drift["next_action"])
+            self.assertNotIn(extra.name, json.dumps(drift))
+            extra.unlink()
             ctx = spite.Ctx(argparse.Namespace(root=root, target="demo"))
             self.assertFalse(spite.updates.interrupted_start(ctx, spite))
         self.assertFalse(self.server.steps)

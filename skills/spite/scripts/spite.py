@@ -3907,7 +3907,7 @@ def main(argv=None):
         return p
 
     spite_run.register(add, sys.modules[__name__])
-    spite_roadmap.register(add, sys.modules[__name__], spite_run.summary)
+    spite_roadmap.register(add, sys.modules[__name__])
     p = add("init", cmd_init, "create the dirty and clean repos for a target")
     p.add_argument("--name", help="the target's display name (added to the marks list)")
     p.add_argument("--url", help="the target's public site")
@@ -4091,7 +4091,7 @@ def main(argv=None):
         else:
             args.fn(ctx)
     finally:
-        if args.cmd not in ("run", "resume", "pause", "cancel", "metrics", "backup", "status", "diagnose", "remote", "demo", "init", "scout") and getattr(args, "role", None) != "scout" and not getattr(args, "preview", False):
+        if args.cmd not in ("run", "resume", "pause", "cancel", "metrics", "backup", "status", "dashboard", "diagnose", "remote", "demo", "init", "scout") and getattr(args, "role", None) != "scout" and not getattr(args, "preview", False):
             ctx._cfg = None
             anchor(ctx)
 

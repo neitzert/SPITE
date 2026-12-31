@@ -156,7 +156,18 @@ This opt-in synthetic run uses Docker. It creates a new word-count utility, veri
 
 ## Offline dashboard
 
-Run `spite dashboard TARGET --out summary.html` with a new filename outside both repositories. Open it locally and regenerate under a new name to refresh. The snapshot includes completed stages, earlier failures and aggregate measurements. It omits free text, paths, model names and credentials. Cost is unknown unless every session reports a USD amount. Review timing and usage data before sharing.
+Use a fresh filename outside both repositories and the target state directory.
+
+```sh
+spite dashboard TARGET --out summary.html
+spite dashboard TARGET --out summary.json
+```
+
+Open the HTML file locally or use the JSON snapshot in your own tools. Both formats show the recorded release history, open update status, next operator action and current isolation checks. A missing or failing check needs inspection. An update in progress can make the previous export stale until a new release is prepared. The release count includes successful local exports and says nothing about publication.
+
+The product working tree is checked separately from recorded evidence. A modified tree includes staged edits, unstaged edits and untracked files that Git reports. Ignored files are excluded. If Git cannot inspect the repository, the state is unavailable. Neither filenames nor Git error text appear in the report. An interrupted opening takes priority over stage suggestions. Repeat the original update command before resuming the survey.
+
+The assisted section describes the last recorded run. A manual workflow can have a release without assisted stages. Cost is unknown unless every session reports a USD amount. Regenerate to refresh. Exporting runs no model, starts no server and never triggers automatic backup. Free text, project paths, source excerpts, model names and credentials are omitted. Review timing and usage data before sharing.
 
 ## Sandbox and package migration
 
