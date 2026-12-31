@@ -1,6 +1,8 @@
-# SPITE 0.9.0
+# SPITE 1.0.0
 
-**[Release rehearsal](skills/spite/references/assisted.md#release-rehearsal)** Test a package in a temporary skill directory, migrate a sample workspace and verify its original and updated exports offline.
+[Install](#install) | [Try the demo](#try-it) | [Upgrade a workspace](#upgrade-and-recover) | [Choose a provider](skills/spite/references/providers.md)
+
+**[Release rehearsal](skills/spite/references/assisted.md#release-rehearsal)** Test a package in a temporary skill directory, migrate a sample workspace and verify its original and updated exports offline. Rehearse upgrades from 0.8.0 or 0.9.0 with recovery checks at update startup and release closure.
 
 **[Workspace migration](skills/spite/references/assisted.md#copy-a-workspace)** Preview a migration with `spite --root ORIGINAL migrate TARGET --to COPY --plan`. The original stays in place.
 
@@ -47,6 +49,15 @@ A repository on your machine, ready for you to publish, containing:
 - a licence you chose (AGPL-3.0 or Apache-2.0) and a new name with no reference to the original
 - `PROVENANCE.md` and a `provenance/` folder: the list of sources with dates, the frozen specification and its hash, a hash-chained record of every step on both sides, and `verify.py`, which anyone can run to confirm the records are complete and unaltered
 
+## 1.0 compatibility
+
+The offline suites passed on Windows with Python 3.10 through 3.14 and on Ubuntu under WSL with Python 3.12. Fresh installs and upgrades from 0.8.0 and 0.9.0 used Python 3.12 on both hosts with Docker Desktop. The rehearsals verified each release independently with networking disabled and rejected altered evidence. Twenty additional synthetic workspaces passed migration and rollback checks on Windows.
+
+These checks cover specific environments. Test the provider, model and sandbox you intend to use. The [isolation guide](skills/spite/references/isolation.md) explains the checks available before you start.
+
+<details>
+<summary>Earlier qualification results and isolation commands</summary>
+
 ## 0.6.0 qualification
 
 Two independent runs of the saved-page update scenario took 181 and 194 seconds. In each, a word counter gained a new option while retaining its original behavior. All four exports passed verification and isolation checks. Three additional habits builds and five word-count builds passed. These synthetic tests used local Ollama and Docker on Windows. The 14 adapter policies were checked offline. Choose your own models and test their behavior before relying on them.
@@ -69,9 +80,11 @@ The habits runs generated a median of 20,380 tokens in each series. Median decod
 
 On one local Ollama configuration, three consecutive habits runs finished in 218 to 224 seconds each. Five consecutive word-count runs took 95 to 96 seconds each, rounded to the nearest second. Each habits run used two automatic implementation repairs. All eight exports passed separate provenance verification. These results cover the bundled synthetic cases. Review real projects before publishing them.
 
+</details>
+
 ## Install
 
-Download [spite.skill for 0.9.0](https://github.com/neitzert/SPITE/releases/download/v0.9.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v0.9.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
+Download [spite.skill for 1.0.0](https://github.com/neitzert/SPITE/releases/download/v1.0.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v1.0.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
 
 **In Codex.** Copy `skills/spite` to `~/.agents/skills/spite`, start a new session and type `$spite help`. Codex coordinates the steps. Select a role provider separately.
 
@@ -92,6 +105,21 @@ The command is then `/spite:spite`.
 
 **In the Claude apps.** Run `python skills/spite/scripts/spite.py package` and upload the `spite.skill` file it writes. There SPITE can explain itself, but it cannot run: the pipeline needs a configured provider and uses git and a container runtime on your own machine.
 
+## Upgrade and recover
+
+Keep the previous installation and original workspace until you have verified the copy. Use the same Git line-ending settings as the original. Stop active jobs and inspect both repositories for uncommitted changes. A migration requires trusted, standalone Git repositories and a new destination. Keep both roots private.
+
+| Situation | What to do |
+| --- | --- |
+| Test the upgrade first | Follow the [release rehearsal](skills/spite/references/assisted.md#release-rehearsal) with the published 0.8.0 or 0.9.0 archive. The rehearsal checks the archive digest before running its CLI. |
+| Migrate a workspace | Run `spite --root ORIGINAL migrate TARGET --to COPY --plan`. Review the plan, repeat without `--plan`, then check `spite --root COPY status TARGET` and `spite --root COPY config TARGET --effective`. |
+| Resume an interrupted assisted stage | Inspect the repositories, then run `spite --root COPY resume TARGET --recover`. Supply saved pages and tuning paths again as needed. Freeze and emit still require operator decisions. |
+| Update startup stopped before configuration was saved | Repeat the original approved update command in the affected workspace. Resolve this before migrating. |
+| Survey replacement or release closure stopped | Use `spite update TARGET --recover` in the affected workspace. Inspect the result before continuing. |
+| Return to the original | Stop using the copy and run `spite --root ORIGINAL migrate TARGET --to COPY --check-rollback`. If it passes, select ORIGINAL. Changes made in COPY stay there. |
+
+Migration keeps the current histories and release evidence. It leaves out remotes, other branches, tags, ignored files and session logs. Automatic pushes stay disabled. See [migration limits](skills/spite/references/assisted.md#copy-a-workspace) and [update recovery](skills/spite/references/assisted.md#recovery-and-changed-test-evidence).
+
 ### Troubleshooting failed runs
 
 Run `spite diagnose TARGET` for the latest test failure category. Add `--model-review` for an independent read-only assessment. The diagnosis role inherits the tester's model unless explicitly configured. It can inspect tests, their report, the interface guide and frozen specification. Its answer must cite an actual requirement and report line. An assessment is advisory and cannot grant a pass. Review the evidence before requesting a fix.
@@ -106,7 +134,7 @@ Run `spite config TARGET --effective` to see where each role sends its inputs. T
 
 A changed spec or update delta now needs a fresh review. Rerun review for pending updates reviewed under 0.2.0, which did not record the delta. Existing release evidence stays in place. The runner excludes it from later clean-side roles and sandboxed tests.
 
-### What you need
+## What you need
 
 | | |
 |---|---|

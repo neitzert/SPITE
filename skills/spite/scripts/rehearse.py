@@ -17,19 +17,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import spite
 
 
-STABLE_080 = "50c3402776c49c64acd8a6c580980908f7afabad5701a77e938f14aa4bedb1ee"
+PUBLISHED = {
+    "50c3402776c49c64acd8a6c580980908f7afabad5701a77e938f14aa4bedb1ee": "0.8.0",
+    "ac98d393aa1bb19aaaa8e93fe7342ed98a7477944b7fafd4826c62ff4733390d": "0.9.0",
+}
 
 
 def install_previous(archive, root):
-    """Only execute the exact published 0.8.0 release, from the bytes checked here."""
+    """Extract only the same bytes whose digest identifies a published release."""
     data = archive.read_bytes()
-    if hashlib.sha256(data).hexdigest() != STABLE_080:
-        raise ValueError("previous archive must match the published 0.8.0 SHA-256")
+    digest = hashlib.sha256(data).hexdigest()
+    if digest not in PUBLISHED:
+        raise ValueError("previous archive must match a pinned release: " + ", ".join(PUBLISHED.values()))
     target = root / "previous"
     target.mkdir()
     with zipfile.ZipFile(io.BytesIO(data)) as package:
         package.extractall(target)
-    return target / "spite/scripts/spite.py"
+    return target / "spite/scripts/spite.py", digest
 
 
 def install(archive, expected, root):
@@ -131,13 +135,18 @@ finally:
 """
     command = [sys.executable, "-IB", "-c", fixture, str(scripts), str(root)]
     if prior:
-        command.append(str(prior))
-        report.update(previous_version="0.8.0", previous_sha256=STABLE_080)
+        cli, digest = prior
+        command.append(str(cli))
+        report.update(previous_version=PUBLISHED[digest], previous_sha256=digest)
     run(command, root, env)
     print("Checking both exports and a changed copy with Docker networking disabled.", flush=True)
     verify_pair(scripts, root, env)
+    recovery = json.loads((root / "recovery.json").read_bytes())
+    if recovery != {"update_start": True, "release_closure": True, "original_export_unchanged": True}:
+        raise ValueError("incomplete recovery checks")
     report.update(mode="full", provider="scripted loopback", migration=True, rollback=True,
-                  verified_exports=2, predecessor=True, altered_export_rejected=True)
+                  verified_exports=2, predecessor=True, altered_export_rejected=True,
+                  recovery=recovery)
     return report
 
 
@@ -145,7 +154,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--sha256", required=True, help="expected digest from the trusted build")
-    parser.add_argument("--previous", type=Path, help="published 0.8.0 archive for the first release")
+    parser.add_argument("--previous", type=Path, help="published archive for the first release (" + ", ".join(PUBLISHED.values()) + ")")
     parser.add_argument("--out", type=Path, help="new JSON report outside the temporary install")
     parser.add_argument("--install-only", action="store_true", help="skip the Docker release pipeline")
     args = parser.parse_args()

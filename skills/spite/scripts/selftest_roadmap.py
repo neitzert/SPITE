@@ -662,6 +662,8 @@ updates.record_start(ctx,spite,{"update_cycle":{}},{"previous_release_record_sha
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         report = rehearse.rehearse(archive, digest, self.root / "install dir", True)
         self.assertEqual(report["mode"], "install-only")
+        self.assertNotIn("previous_sha256", report)
+        self.assertNotIn("previous_version", report)
         self.assertTrue(report["reproduced"])
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             rehearse.install(archive, "0" * 64, self.root)
@@ -676,11 +678,25 @@ updates.record_start(ctx,spite,{"update_cycle":{}},{"previous_release_record_sha
                 rehearse.main()
             self.assertEqual(exc.exception.code, 2)
 
+    def test_previous_archive_selection(self):
+        self.assertCountEqual(rehearse.PUBLISHED.values(), ["0.8.0", "0.9.0"])
+        for index, version in enumerate(list(rehearse.PUBLISHED.values())):
+            folder = self.root / str(index)
+            folder.mkdir()
+            archive = folder / "renamed.skill"
+            with zipfile.ZipFile(archive, "w") as package:
+                package.writestr("spite/scripts/spite.py", version)
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            with patch.dict(rehearse.PUBLISHED, {digest: version}):
+                cli, selected = rehearse.install_previous(archive, folder)
+                self.assertEqual(selected, digest)
+                self.assertEqual(cli.read_text(), rehearse.PUBLISHED[selected])
+
     def test_previous_archive_pin(self):
         previous = self.root / "previous.skill"
         with zipfile.ZipFile(previous, "w") as archive:
             archive.writestr("spite/scripts/spite.py", "raise SystemExit(0)")
-        with self.assertRaisesRegex(ValueError, "published 0.8.0"):
+        with self.assertRaisesRegex(ValueError, "pinned release"):
             rehearse.install_previous(previous, self.root)
         self.assertFalse((self.root / "previous").exists())
         with self.assertRaisesRegex(ValueError, "full pipeline"):

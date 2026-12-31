@@ -1549,7 +1549,9 @@ class Count(unittest.TestCase):
                 run("dashboard", "demo", "--out", str(root / "before.json"))
                 before = json.loads((root / "before.json").read_bytes())
                 self.assertIn("--recover", before["next_action"])
+                committed = spite.latest_record(clean, "emit")
                 run("update", "demo", "--recover")
+                self.assertEqual(spite.latest_record(clean, "emit"), committed)
                 self.assertNotIn("update_cycle", json.loads(config.read_bytes()))
                 self.assertEqual(len([r for r in spite.records_of(clean, "emit") if r["result"] == "pass"]), 2)
             else:
@@ -1584,7 +1586,19 @@ class Count(unittest.TestCase):
         if rehearsal is not None:
             shutil.copytree(clean / "provenance", rehearsal / "second")
             spite.main(["--root", str(source_workspace), "migrate", "demo", "--to", str(root), "--check-rollback"])
-            self.assertTrue(spite.sc.verify_bundle(source_workspace / "spite-tally")[0])
+            source = source_workspace / "spite-tally"
+            self.assertTrue(spite.sc.verify_bundle(source)[0])
+
+            def manifest(directory):
+                return {p.relative_to(directory): spite.sc.sha256_file(p)
+                        for p in directory.rglob("*") if p.is_file()}
+
+            self.assertEqual(manifest(source / "provenance"), manifest(rehearsal / "first"))
+            (rehearsal / "recovery.json").write_text(json.dumps({
+                "update_start": len(spite.records_of(dirty, "update-start")) == 1,
+                "release_closure": spite.latest_record(clean, "emit") == committed,
+                "original_export_unchanged": True,
+            }), encoding="utf-8")
             return
         with tempfile.TemporaryDirectory() as isolated:
             export = Path(isolated) / "bundle"

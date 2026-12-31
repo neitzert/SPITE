@@ -91,7 +91,7 @@ The release includes Docker boundary checks, saved-input comparison, update cove
 | Milestone | Test for completion |
 | --- | --- |
 | 0.9 Release rehearsal (complete) | Install the reproducible package on supported platforms, exercise a fresh release and an upgrade, then independently verify exports without a model or network. |
-| 1.0 Stable release | Test migrations, recovery, reproducible packaging and independent provenance verification on supported platforms. |
+| 1.0 Stable release (complete) | Test migrations, recovery, reproducible packaging and independent provenance verification on supported platforms. |
 
 Future milestones depend on passing the checks above. No automatic publication or cross-provider fallback is planned.
 
@@ -99,4 +99,10 @@ Future milestones depend on passing the checks above. No automatic publication o
 
 The rehearsal installs a matching archive in a temporary profile, rebuilds it and exercises a new release, migration, update and rollback check. Use the published 0.8.0 archive with `--previous` to test an upgrade. Both paths passed on Windows and Ubuntu under WSL using Docker Desktop. Each run verified both exports without networking and rejected an altered copy.
 
-Eight fresh builds and two linked update trials passed with local Ollama models. All twelve exports verified independently. The next milestone extends migration and recovery coverage across releases.
+Eight fresh builds and two linked update trials passed with local Ollama models. All twelve exports verified independently. Version 1.0 extends migration and recovery coverage across releases.
+
+## 1.0.0 compatibility
+
+The fresh install and direct upgrades from 0.8.0 and 0.9.0 passed on Windows and Ubuntu under WSL using Docker Desktop. Recovery tests interrupted update startup and release closure, confirmed that each release was recorded once and compared the original export byte for byte. Twenty retained synthetic workspaces from the two earlier versions also passed migration and rollback checks on Windows.
+
+For future releases, keep earlier packages available for upgrade tests and repeat the recovery checks before expanding the supported platform list. The [upgrade guide](README.md#upgrade-and-recover) explains how to preserve the original workspace.
