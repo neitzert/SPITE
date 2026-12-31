@@ -51,14 +51,36 @@ Version 0.5.0 combines all ten planned isolation work items. The numbers below i
 | 0.5.8 regression | Test planted credentials, research markers, changed inputs and invalid policies. |
 | 0.5.9 qualification | Repeat the 0.4 synthetic series, verify every isolation report, compare timings and reproduce the package. |
 
+## 0.6 continuous updates
+
+Two reviews of the existing workflow narrowed this milestone. The runner already compares saved pages, checks checklist coverage, executes the full suite and verifies linked releases. Version 0.6 binds approval to a verified baseline and an exact replacement, rejects stale work and adds recovery for interrupted updates.
+
+| Order | Change | Acceptance test |
+| --- | --- | --- |
+| 1 | Plan against the verified release | A later survey cannot change the comparison. Planning writes nothing, starts no model and never pushes. |
+| 2 | Bind approval to the release and saved files | Changing either invalidates the plan. Unchanged inputs open no cycle. Invalid inputs fail before mutation. |
+| 3 | Replace the saved survey | Removed pages disappear. Preserve the previous survey privately and restore it on failed installation. Reject secret files and links. |
+| 4 | Enforce fresh stage evidence | Reusing an old survey, partition, review or freeze fails. Detect edits to the approved snapshot. |
+| 5 | Verify the two-release path | Exercise the saved-input workflow through Docker, checklist impact, independent verification and evidence tampering. |
+| 6 | Recover interrupted work | Test interruption at every write boundary, retry without duplicate records and document recovery for older workspaces. |
+| 7 | Validate change coverage | Test new, changed and retired IDs separately. Require meaningful test changes for changed behavior and keep full regression coverage. |
+| 8 | Qualify the archive | Repeat two-release scenarios from the extracted archive with live local workers. Recheck all 0.5 safety and packaging gates. |
+
+Items 1 through 7 have automated coverage. Process-exit tests interrupt survey replacement before, between and after its two directory moves, and interrupt startup after recording approval. An identical retry reuses that record. For Python, added and changed requirements need new assertion-bearing test bodies. Other languages use file-level evidence. A changed body alone cannot prove that a test exercises the right behavior, so the two-release qualification also runs independent behavior checks.
+
+Two live update trials and eight fresh single-release builds passed on the same extracted 0.6.0 archive. See [qualification results](README.md#060-qualification) for coverage.
+
+Keep explicit operator decisions on approved sources, freeze and publication. Automated polling and publishing are outside this milestone. A change to a page does not itself prove a behavior change.
+
 ## Follow-up work
 
 The release includes Docker boundary checks, saved-input comparison, update coverage checks, offline dashboards, release-chain verification and deterministic packaging. Custom sandbox isolation depends on the operator. Additional platform and CLI worker tests remain open.
 
 | Milestone | Test for completion |
 | --- | --- |
-| 0.6 Continuous updates | Detect changes in approved inputs, recheck affected requirements and retain a verifiable history across two releases. |
-| 0.7 Local dashboard | Show progress, failures, timings and costs when available. Exclude source excerpts and credentials from exported summaries. |
+| 0.7 Local dashboard | Combine existing run and isolation summaries. Show the next manual action and current release. Test that exports omit source excerpts, paths and credentials. |
+| 0.8 Migration and recovery | Migrate copies of older workspaces. Interrupt and resume each supported stage. Verify unchanged historical evidence and test rollback. |
+| 0.9 Release rehearsal | Install the reproducible package on supported platforms, exercise a fresh release and an upgrade, then independently verify exports without a model or network. |
 | 1.0 Stable release | Test migrations, recovery, reproducible packaging and independent provenance verification on supported platforms. |
 
 Future milestones depend on passing the checks above. No automatic publication or cross-provider fallback is planned.

@@ -164,6 +164,8 @@ Treat the table as a first sift, and say so. It is built from snippets, it is of
 
 ## Updating a released product
 
+For a full saved-page replacement, first [plan against the released survey](references/assisted.md#plan-a-saved-page-update) with `spite update TARGET --from-dir PAGES --plan`. Obtain approval before opening the cycle. Use the same approved snapshot for the survey. Stop if the plan reports no changes.
+
 `spite update <target>` opens an update cycle on a product that already has a passing release. After that the usual commands run in order and each knows it is an update:
 
 - **survey** brings the log up to date from newly saved pages and writes what was added, changed and removed;

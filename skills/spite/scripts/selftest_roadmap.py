@@ -18,6 +18,7 @@ import spite
 import qualify
 import benchmark
 import spite_run
+import spite_updates as updates
 import spite_roadmap as roadmap
 
 
@@ -245,6 +246,161 @@ class RoadmapTests(unittest.TestCase):
                  "assert os.statvfs('/work').f_flag & os.ST_RDONLY")
         command = spite.sandboxed_argv(self.ctx, env, ["python", "-I", "-c", probe], "test", snapshot)
         subprocess.run(command, cwd=snapshot, env=spite.scrubbed_env(self.ctx), check=True, timeout=60)
+
+    def test_inventory_rejects_nested_env(self):
+        pages = self.root / "pages"
+        (pages / "sub").mkdir(parents=True)
+        (pages / "sub/.env").write_text("PRIVATE=synthetic")
+        with self.assertRaises(SystemExit):
+            roadmap.inventory(pages)
+
+    def test_inventory_rejects_hardlinks(self):
+        pages = self.root / "pages"
+        pages.mkdir()
+        original = self.root / "other"
+        original.write_text("outside")
+        try:
+            os.link(original, pages / "copy")
+        except OSError:
+            self.skipTest("filesystem does not support hard links")
+        with self.assertRaises(SystemExit):
+            roadmap.inventory(pages)
+
+    def test_interrupted_renames(self):
+        # The child has its own patched rename. os._exit deliberately bypasses cleanup.
+        child = """
+import argparse, os, sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+import spite, spite_updates as updates
+ctx=spite.Ctx(argparse.Namespace(root=sys.argv[2],target="sample",from_dir=Path(sys.argv[2])/"pages"))
+original=Path.rename
+def rename(src,dst):
+    if sys.argv[4]=="before" and src==ctx.dirty/"survey":
+        os._exit(73)
+    result=original(src,dst)
+    if ((sys.argv[4]=="between" and src==ctx.dirty/"survey") or
+            (sys.argv[4]=="after" and dst==ctx.dirty/"survey")):
+        os._exit(73)
+    return result
+Path.rename=rename
+updates.install(ctx,sys.argv[3],spite.SOURCES_HEADER)
+"""
+        for point in ("before", "between", "after"):
+            with self.subTest(point=point):
+                root = self.root / point
+                pages = root / "pages"
+                pages.mkdir(parents=True)
+                (pages / "new").write_text("approved")
+                ctx = spite.Ctx(argparse.Namespace(root=str(root), target="sample", from_dir=pages))
+                survey = ctx.dirty / "survey"
+                survey.mkdir(parents=True)
+                (survey / "old").write_text("prior")
+                pin = spite.sc.snapshot_digest(roadmap.inventory(pages))
+                proc = subprocess.run([sys.executable, "-I", "-c", child, str(Path(__file__).parent),
+                                       str(root), pin, point], timeout=30)
+                self.assertEqual(proc.returncode, 73)
+                self.assertEqual(survey.exists(), point != "between")
+                updates.install(ctx, pin, spite.SOURCES_HEADER)
+                self.assertEqual((survey / "raw/new").read_text(), "approved")
+                saved = list((ctx.dirty / "set-aside").glob("update-*/survey/old"))
+                self.assertEqual([p.read_text() for p in saved], ["prior"])
+                self.assertFalse((ctx.state / "survey-swap.json").exists())
+
+    def test_interrupted_start(self):
+        child = """
+import argparse, os, sys
+sys.path.insert(0,sys.argv[1])
+import spite, spite_updates as updates
+ctx=spite.Ctx(argparse.Namespace(root=sys.argv[2],target="sample"))
+ctx._cfg={"clean_dir":"product"}
+updates.atomic=lambda *args: os._exit(73)
+updates.record_start(ctx,spite,{"update_cycle":{}},{"previous_release_record_sha256":"prior"})
+"""
+        proc = subprocess.run([sys.executable, "-I", "-c", child, str(Path(__file__).parent), str(self.root)],
+                              timeout=30)
+        self.assertEqual(proc.returncode, 73)
+        fields = {"previous_release_record_sha256": "prior"}
+        with self.assertRaises(SystemExit):
+            updates.record_start(self.ctx, spite, {"update_cycle": {}}, dict(fields, snapshot_sha256="drift"))
+        updates.record_start(self.ctx, spite, {"update_cycle": {}}, fields)
+        self.assertEqual(len(spite.records_of(self.ctx.dirty, "update-start")), 1)
+        self.assertIn("started", self.ctx.cfg["update_cycle"])
+
+    def test_swap_journal_escape(self):
+        marker = self.ctx.state / "survey-swap.json"
+        spite.save_json(marker, {"snapshot": "pin", "backup": "../outside"})
+        with self.assertRaises(SystemExit):
+            updates.recover_swap(self.ctx, "pin")
+        self.assertTrue(marker.exists())
+
+    def test_reviewed_delta(self):
+        old = "C1. first\nC2. prior\nC3. withdrawn"
+        new = "C1. first\nC2. revised\nC4. new"
+        good = "## Added\nC4. extra\n## Changed\nC2. now revised\n## Removed\nC3."
+        self.assertFalse(roadmap.delta_errors(old, new, good))
+        for bad in (good.replace("C4", "C1"), good.replace("C3", "C2"),
+                    good.replace("Changed", "Added"), good + "\nC1."):
+            self.assertTrue(roadmap.delta_errors(old, new, bad))
+        self.assertTrue(roadmap.delta_errors(old, new + "\nC1. duplicate", good))
+
+    def test_changed_behavior(self):
+        tests = self.ctx.clean / "tests"
+        tests.mkdir()
+        path = tests / "test_product.py"
+        path.write_text("def test_C1():\n    assert count('a') == 1\ndef test_C2():\n    assert count('') == 0\n")
+        before = updates.test_evidence(tests)
+        impact = dict(added=["C3"], changed=["C1"], removed=["C2"])
+        path.write_text("def test_C1_renamed():\n    'new label'\n    assert count('a') == 1  # C3\n")
+        self.assertEqual(updates.missing_changes(before, updates.test_evidence(tests), impact), ["C1", "C3"])
+        path.write_text("def test_C1():\n    assert count('a b') == 2\ndef test_C3():\n    pass\n")
+        self.assertEqual(updates.missing_changes(before, updates.test_evidence(tests), impact), ["C3"])
+        path.write_text(path.read_text().replace("pass", "assert count('x y z') == 3"))
+        self.assertEqual(updates.missing_changes(before, updates.test_evidence(tests), impact), [])
+        delta = roadmap.impact("C1. old\nC2. stale", "C1. new\nC3. extra", tests)
+        self.assertEqual(delta["removed_still_cited"], [])
+        path.write_text(path.read_text() + "# C2\n")
+        self.assertEqual(roadmap.impact("C2. stale", "C3. extra", tests)["removed_still_cited"], ["C2"])
+
+    def test_snapshot_rollback(self):
+        pages = self.root / "pages"
+        pages.mkdir()
+        (pages / "new").write_text("current")
+        self.ctx.args.from_dir = pages
+        survey = self.ctx.dirty / "survey"
+        survey.mkdir()
+        (survey / "old").write_text("preserved")
+        rename = Path.rename
+
+        def fail_install(src, dest):
+            if src.parent.name.startswith("stage-"):
+                raise OSError("simulated failure")
+            return rename(src, dest)
+
+        pin = spite.sc.snapshot_digest(roadmap.inventory(pages))
+        with patch.object(Path, "rename", fail_install), self.assertRaises(OSError):
+            updates.install(self.ctx, pin, spite.SOURCES_HEADER)
+        self.assertEqual((survey / "old").read_text(), "preserved")
+        self.assertFalse((survey / "raw").exists())
+        updates.install(self.ctx, pin, spite.SOURCES_HEADER)
+        self.assertEqual(roadmap.inventory(survey / "raw"), roadmap.inventory(pages))
+
+    def test_approval_evidence(self):
+        path = self.root / "release.json"
+        path.write_text("initial")
+        clean = [(1, path, dict(step="emit", result="pass", checks={"spec_sha256": "prior"}))]
+        info = dict(snapshot_sha256=spite.sc.snapshot_digest({"page": "original"}),
+                    previous_release_record_sha256=spite.sc.sha256_file(path),
+                    previous_frozen_spec_sha256="prior")
+        dirty = [(i, path, dict(step=name, result="pass", checks=info)) for i, name in enumerate(
+            ("update-start", "survey", "partition", "review", "freeze"), 1)]
+        output = {"path": "survey/raw/page", "sha256": "original"}
+        dirty[1][2]["outputs"] = [output]
+        self.assertFalse(list(spite.sc.snapshot_errors(dirty, clean)))
+        self.assertTrue(list(spite.sc.snapshot_errors(dirty[:-1], clean)))
+        self.assertTrue(list(spite.sc.snapshot_errors(dirty[:2] + dirty[3:], clean)))
+        output["sha256"] = "changed"
+        self.assertTrue(list(spite.sc.snapshot_errors(dirty, clean)))
 
     def test_changes(self):
         pages = self.root / "pages"

@@ -1,9 +1,11 @@
 """Offline workspace inspection, update impact and shareable run summaries."""
 import json
+import re
 import stat
 from pathlib import Path
 
 import spite_checks as checks
+import spite_guard as guard
 
 
 def linked(path):
@@ -19,8 +21,10 @@ def inventory(folder):
         raise SystemExit("Expected a saved-pages directory.")
     result = {}
     for path in sorted(root.iterdir()):
-        if linked(path):
-            raise SystemExit("Remove links before comparing saved inputs.")
+        if (linked(path) or guard.sensitive(path.name) or path.name.casefold() in
+                {".git", ".claude", ".agents", ".codex", ".spite", "__pycache__", "node_modules", ".venv", "target", "dist"}
+                or (not path.is_dir() and (not path.is_file() or path.stat().st_nlink != 1))):
+            raise SystemExit("Saved pages must be ordinary files without private settings or links.")
         if path.is_dir():
             result.update({path.name + "/" + key: value for key, value in inventory(path).items()})
         elif path.is_file():
@@ -49,6 +53,24 @@ def requirements(text):
         elif key and line.strip():
             result[key] += "\n" + line.strip()
     return result
+
+
+def delta_errors(previous, current, delta):
+    """Match the reviewed delta's ID groups to the actual checklist comparison."""
+    try:
+        diff = compare(requirements(previous), requirements(current))
+    except ValueError as exc:
+        return [str(exc)]
+    groups = {key: set() for key in diff}
+    section = None
+    for line in delta.splitlines():
+        match = re.match(r"^\W*(Added|Changed|Removed)\b", line, re.I)
+        if match:
+            section = match[1].lower()
+        if section:
+            groups[section].update("C" + n for n in checks.CITED_ID.findall(line))
+    return [f"delta {key} must list exactly {', '.join(ids) or 'no IDs'}"
+            for key, ids in diff.items() if groups[key] != set(ids)]
 
 
 def impact(previous, current, tests):

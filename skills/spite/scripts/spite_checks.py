@@ -323,6 +323,49 @@ def chain_fields(records_dir, other_records_dir=None):
     return fields
 
 
+def snapshot_digest(pages):
+    data = json.dumps(pages, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def snapshot_errors(dirty, clean):
+    """Check approved updates from portable records alone. Older workflows have no pin."""
+    releases = {sha256_file(p): row for _, p, row in clean
+                if row["step"] == "emit" and row["result"] == "pass"}
+    pending = None
+    for _, path, row in dirty:
+        step = row["step"]
+        if step == "update-start":
+            if pending:
+                yield f"{path.name} starts another update before the approved freeze"
+            info = row["checks"]
+            pending = info.get("snapshot_sha256")
+            if pending:
+                prior = releases.get(info["previous_release_record_sha256"])
+                if not prior or prior["checks"]["spec_sha256"] != info["previous_frozen_spec_sha256"]:
+                    yield f"{path.name} does not match the previous release"
+                stages = []
+        elif pending and step in ("survey", "partition", "review", "freeze"):
+            order = ["survey", "partition", "review", "freeze"]
+            index = order.index(step)
+            stages = stages[:index]
+            if row["result"] != "pass":
+                continue
+            if len(stages) != index:
+                yield f"{path.name} skips a required approved update stage"
+                continue
+            if step == "survey":
+                pages = {item["path"][11:]: item["sha256"] for item in row["outputs"]
+                         if item["path"].startswith("survey/raw/")}
+                if not pages or snapshot_digest(pages) != pending:
+                    yield f"{path.name} does not match the approved saved pages"
+            stages.append(step)
+            if step == "freeze":
+                pending = None
+    if pending:
+        yield "approved update has no passing freeze"
+
+
 def release_errors(records):
     """Match successful releases to their own test run and previous release."""
     tested = False
@@ -435,6 +478,8 @@ def _verify_bundle(path):
             link = rec.get("other_side_head_sha256")
             if link and all_hashes.get(link) != ("dirty" if side == "clean" else "clean"):
                 bad(f"{side}: {p.name} points at a record of the other side that is not in this folder")
+    for problem in snapshot_errors(sides["dirty"], sides["clean"]):
+        bad(problem)
     crossed = [rec for items in sides.values() for _, _, rec in items if rec.get("other_side_head_sha256")]
     if crossed and not any(m.startswith("dirty: ") or m.startswith("clean: ") for m in problems):
         good(f"{len(crossed)} cross-links between the two sides resolve")

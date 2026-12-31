@@ -455,6 +455,85 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(api.run("compatible", "m", policy, "role", "task"), "done")
             self.assertEqual(chat.call_count, 4)
 
+    def test_focused_update_scope(self):
+        spec = self.ctx.dirty / "spec"
+        spec.mkdir()
+        (self.ctx.dirty / "survey").mkdir()
+        (self.ctx.dirty / "survey/observations.md").write_text("revised behavior")
+        (spec / "baseline-spec.md").write_text("C1. prior")
+        (spec / "other.md").write_text("forbidden material")
+        self.ctx.args.focused_update = True
+        self.ctx.cfg["update_cycle"] = {"number": 2, "snapshot_sha256": "digest"}
+        spite.save_json(self.ctx.dirty / "spite.json", self.ctx.cfg)
+        self.server.per_request = True
+        self.server.steps = [
+            ([call("Read", p) for p in ("spec/baseline-spec.md", "survey/observations.md", "spec/other.md")], ""),
+            ([call("Write", "spec/draft-spec.md", content="C1. revised"),
+              call("Write", "spec/draft-delta.md", content="Added C1. revised")], ""),
+            ([], "done"),
+            ([call("Write", "spec/draft-delta.md", content="Changed C1. revised")], ""),
+            ([], "done")]
+        script = self.server.steps.copy()
+        result = spite.run_session(self.ctx, "partition", "draft")
+        self.assertTrue(result["ok"])
+        self.assertFalse(self.server.steps)
+        self.assertNotIn("forbidden material", json.dumps(self.server.requests))
+        self.assertNotIn("spec/other.md", result["public"]["could_read"])
+        self.assertIn("delta changed must list exactly C1", json.dumps(self.server.requests))
+
+        # A correction on native Ollama must retain the measured (message count, tokens) prefix.
+        self.server.steps = script
+        policy = json.loads((result["run_dir"] / "policy.json").read_bytes())
+        profile = self.ctx.root / "tuning.json"
+        spite.save_json(profile, dict(format="spite-tuning-1", model="fixture", fingerprint="local",
+                                      contexts=[8192, 16384], recommended=8192))
+        policy["tuning"] = str(profile)
+        chat = api.chat
+
+        def measured(url, key, payload, **kwargs):
+            choice = chat(*api.endpoint("compatible", "fixture"), payload)
+            choice["_usage"] = {"prompt_tokens": 400}
+            return choice
+
+        with patch.object(api, "check_local"), patch.object(api, "chat", measured), \
+                patch.object(spite.spite_optimize, "fingerprint", return_value="local"), \
+                patch.object(spite.spite_optimize, "resident_context", return_value=0):
+            api.run("ollama-native", "fixture", policy, "role", "task")
+        self.assertFalse(self.server.steps)
+
+    def test_single_suite_reads_before_write(self):
+        tests = self.ctx.clean / "tests"
+        tests.mkdir()
+        path = tests / "test_conformance.py"
+        path.write_text("original")
+        policy = dict(role="tester", update=True, tools=["Read", "Write"], single_suite=True,
+                      update_inputs=["tests/test_conformance.py"], root=str(self.ctx.clean),
+                      log=str(self.ctx.root / "audit.jsonl"), read_files=["tests/test_conformance.py"],
+                      write_files=["tests/test_conformance.py"], read_dirs=[], write_dirs=[])
+        self.server.per_request = True
+        self.server.steps = [
+            ([call("Write", "tests/test_conformance.py", content="premature")], ""),
+            ([call("Read", "tests/test_conformance.py")], ""),
+            ([call("Write", "tests/test_conformance.py", content="replacement")], "")]
+        api.run("compatible", "fixture", policy, "role", "task")
+        self.assertIn("original", json.dumps(self.server.requests[-1]))
+        self.assertEqual(path.read_text(), "replacement")
+        self.assertEqual(len(self.server.requests), 3)
+
+    def test_update_requires_fresh_delta(self):
+        spec = self.ctx.dirty / "spec"
+        spec.mkdir()
+        for name in ("draft-spec.md", "draft-delta.md", "reviewed-delta.md"):
+            (spec / name).write_text("stale")
+        self.ctx.cfg["update_cycle"] = {"number": 2}
+        reads = [call("Read", "spec/draft-spec.md"), call("Read", "spec/draft-delta.md")]
+        write = call("Write", "spec/reviewed-spec.md", content="new version")
+        self.server.per_request = True
+        self.server.steps = [(reads, ""), ([write], ""), ([], "done"), ([], "done")]
+        result = spite.run_session(self.ctx, "reviewer", "review")
+        self.assertFalse(result["ok"])
+        self.assertIn("Missing required update output", (result["run_dir"] / "stderr.txt").read_text())
+
     def test_missing_source_log_recovery(self):
         root = self.ctx.dirty
         raw = root / "survey/raw"
@@ -1047,6 +1126,21 @@ class ProviderTests(unittest.TestCase):
         evidence = {"spec/reviewed-spec.md": "none", "survey/observations.md": "nonempty"}
         self.assertFalse(api.audit_quotes("FINDING: none | none | same word", evidence))
 
+    def test_update_audit_quotes_both_documents(self):
+        evidence = {"survey/observations.md": "current",
+                    "survey/raw/manual": "an unusual copper spiral",
+                    "spec/reviewed-spec.md": "Keep this rule",
+                    "spec/reviewed-delta.md": "C8. Add an unusual copper spiral",
+                    "approved_literals": []}
+        prompt = api.audit_prompt(evidence)
+        self.assertIn("Keep this rule", prompt)
+        self.assertIn("C8. Add an unusual copper spiral", prompt)
+        finding = "FINDING: unusual copper spiral | unusual copper spiral | copied wording"
+        self.assertTrue(api.audit_quotes(finding, evidence))
+        self.assertFalse(api.audit_quotes(finding.replace("copper", "bronze"), evidence))
+        del evidence["spec/reviewed-delta.md"]
+        self.assertFalse(api.audit_quotes(finding, evidence))
+
     def test_direct_audit_quotes(self):
         evidence = {"spec/reviewed-spec.md": "A unique phrase.", "survey/raw/page": "unique phrase",
                     "survey/observations.md": "invented"}
@@ -1212,6 +1306,13 @@ class ProviderTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("SPITE_TEST_DOCKER") == "1", "set SPITE_TEST_DOCKER=1 for container test")
     def test_pipeline(self):
+        self.pipeline(False)
+
+    @unittest.skipUnless(os.getenv("SPITE_TEST_DOCKER") == "1", "requires Docker")
+    def test_planned_update(self):
+        self.pipeline(True)
+
+    def pipeline(self, planned):
         """Use real CLI steps and a deterministic Chat Completions server."""
         def step(source, outputs=None, reply="done"):
             calls = [call("Read", p) for p in (source if isinstance(source, list) else [source])]
@@ -1270,6 +1371,9 @@ class Count(unittest.TestCase):
         pages = root / "pages"
         pages.mkdir(parents=True)
         (pages / "input.md").write_text("The tool counts supplied arguments.")
+        if planned:
+            (pages / "retired.md").write_text("Old page")
+
         def run(*args):
             spite.main(["--root", str(root), *args])
 
@@ -1316,7 +1420,47 @@ class Count(unittest.TestCase):
             self.assertIn("pebblecount-export", (clean / "count.py").read_text())
             self.assertIn("pebblecount-export", (clean / "tests/test_count.py").read_text())
             self.assertNotIn("wiretoken", (clean / "provenance/frozen-spec.md").read_text())
-            run("update", "demo")
+            if planned:
+                dirty = root / "spite-demo-dirty"
+                config = dirty / "spite.json"
+                before = config.read_bytes()
+                args = ["update", "demo", "--from-dir", str(pages)]
+                with patch.object(spite, "anchor") as anchor, contextlib.redirect_stdout(io.StringIO()):
+                    run(*args)
+                    anchor.assert_not_called()
+                self.assertEqual(config.read_bytes(), before)
+                (pages / "retired.md").unlink()
+                (pages / "input.md").write_text("Count every argument.")
+                (pages / "new.md").write_text("Three arguments give three.")
+                with patch.object(spite, "anchor") as anchor, contextlib.redirect_stdout(io.StringIO()) as out:
+                    run(*args, "--plan")
+                    anchor.assert_not_called()
+                plan = json.loads(out.getvalue())
+                self.assertEqual(plan["changes"], {"added": 1, "changed": 1, "removed": 1})
+                self.assertNotIn("input.md", out.getvalue())
+                self.assertEqual(config.read_bytes(), before)
+                (pages / "new.md").write_text("Changed since preview")
+                with self.assertRaises(SystemExit):
+                    run(*args, "--expect", plan["approval"])
+                self.assertEqual(config.read_bytes(), before)
+                (pages / "new.md").write_text("Three arguments give three.")
+                observations = dirty / "survey/observations.md"
+                previous = observations.read_bytes()
+                observations.write_bytes(previous + b" later edits")
+                with self.assertRaises(SystemExit):
+                    run(*args, "--expect", plan["approval"])
+                self.assertEqual(config.read_bytes(), before)
+                observations.write_bytes(previous)
+                run(*args, "--expect", plan["approval"])
+                (pages / "new.md").write_text("Changed after approval")
+                with self.assertRaises(SystemExit):
+                    run("survey", "demo", "--from-dir", str(pages))
+                self.assertTrue((dirty / "survey/raw/retired.md").is_file())
+                (pages / "new.md").write_text("Three arguments give three.")
+                with self.assertRaises(SystemExit):
+                    run("partition", "demo")
+            else:
+                run("update", "demo")
             updated = spec.replace("two words, print 2", "three words, print 3")
             delta = "Changed C1: use three arguments."
             self.server.steps = [
@@ -1334,6 +1478,22 @@ class Count(unittest.TestCase):
                 initial[7],
             ]
             run("survey", "demo", "--from-dir", str(pages))
+            if planned:
+                raw = dirty / "survey/raw"
+                self.assertFalse((raw / "retired.md").exists())
+                self.assertTrue(list((dirty / "set-aside").glob("*/survey/raw/retired.md")))
+                self.assertEqual((raw / "input.md").read_bytes(), (pages / "input.md").read_bytes())
+                (raw / "new.md").write_text("Unexpected edit")
+                with self.assertRaises(SystemExit):
+                    run("partition", "demo")
+                shutil.copyfile(pages / "new.md", raw / "new.md")
+                current = observations.read_bytes()
+                observations.write_bytes(current + b" stale")
+                with self.assertRaises(SystemExit):
+                    run("partition", "demo")
+                observations.write_bytes(current)
+                with self.assertRaises(SystemExit):
+                    run("review", "demo")
             run("partition", "demo")
             run("review", "demo")
             delta_file = reviewed.with_name("reviewed-delta.md")
@@ -1343,7 +1503,23 @@ class Count(unittest.TestCase):
             delta_file.write_text(delta)
             for stage in ("freeze", "build", "test"):
                 run(stage, "demo")
-            run("emit", "demo", "--name", "Totaler", "--license", "Apache-2.0", "--no-name-check")
+            emit_args = ("emit", "demo", "--name", "Totaler", "--license", "Apache-2.0", "--no-name-check")
+            if planned:
+                original = spite.spite_optimize.atomic
+
+                def interrupted(path, data):
+                    if path == config and "update_cycle" not in data:
+                        raise InterruptedError("interrupted after clean release commit")
+                    original(path, data)
+
+                with patch.object(spite.spite_optimize, "atomic", interrupted), self.assertRaises(InterruptedError):
+                    run(*emit_args)
+                self.assertIn("update_cycle", json.loads(config.read_bytes()))
+                run("update", "demo", "--recover")
+                self.assertNotIn("update_cycle", json.loads(config.read_bytes()))
+                self.assertEqual(len([r for r in spite.records_of(clean, "emit") if r["result"] == "pass"]), 2)
+            else:
+                run(*emit_args)
             self.assertEqual(spite.latest_record(clean, "emit")["checks"]["update_number"], 2)
         self.assertFalse(self.server.steps)
         self.assertTrue(spite.latest_record(clean, "test")["checks"]["sandboxed"])

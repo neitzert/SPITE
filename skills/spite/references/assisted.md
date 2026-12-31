@@ -104,6 +104,56 @@ Run `spite changes TARGET --from-dir PAGES --check` with a full directory of app
 
 During an update, the test stage checks the previous specification against its recorded hash. Added and changed checklist IDs need test citations, including non-core requirements. Remove citations to deleted IDs. The full suite still runs. Verify an exported release independently with `python -I provenance/verify.py` from the release root.
 
+### Plan a saved-page update
+
+In a released workspace with a passing target gate and permission to use saved pages, put the complete next set of approved pages in a dedicated directory outside the repositories. Exclude credentials, linked files, version control and build directories. Run the following before starting a cycle.
+
+```sh
+spite update TARGET --from-dir PAGES --plan
+```
+
+The plan checks the previous release bundle and compares against the survey used for that release. It prints counts and digests without page names, makes no model calls and opens no cycle. By contrast, `spite changes` lists individual paths against the latest passing survey. Keep that output private.
+
+Review the changes. After approval, substitute the plan's `approval` value for DIGEST and use the same complete directory.
+
+```sh
+spite update TARGET --from-dir PAGES --expect DIGEST
+spite survey TARGET --from-dir PAGES
+spite partition TARGET
+spite review TARGET
+```
+
+For small changes, add `--focused-update` to both partition and review. This confines each editor to the baseline, observation log, its own outputs and, for review, the two draft files. The focused native Ollama audit checks the spec and delta together against the source evidence in one structured request. For a single Python suite, use `test --focused-update` to require reads of the frozen spec, delta, interface and existing `tests/test_conformance.py` before replacing that file. The session ends on a successful write. Discovery, coverage and execution checks still run. Other workflows can keep the standard role tools. In the reviewed delta, use Added, Changed and Removed headings. List each affected ID in its own group only. Unchanged IDs stay out of the delta.
+
+A stale approval stops the update. If all three counts are zero, no cycle opens and you can stop. Omitting `--expect` approves the current contents when starting. A changed input after the cycle opens must be restored to the approved version before surveying. A newer observation log must also be restored to the version used for the previous release before starting.
+
+The survey stages the approved files and archives the prior survey privately under `set-aside/`. Removed pages disappear from the active input. Earlier observations remain available for comparison. Survey retries also archive their previous attempt. Retain the archive for recovery. A failed replacement rename restores the old directory. See the recovery steps below for an interrupted process.
+
+Read the reviewed spec and delta before deciding to freeze. Continue through build, test and emit with the existing gates. Verify the release on its own with `python -I provenance/verify.py`. The verifier checks the recorded survey file digests against the approved snapshot. It cannot establish the truth of the supplied pages.
+
+The original `spite update TARGET` workflow remains available for manual or live surveys. That workflow does not pin a complete saved-page snapshot. No scheduling or automatic publication is enabled.
+
+### Recovery and changed-test evidence
+
+Use one writer per workspace. The runner serializes survey and update commands. A process exit releases the lock. When an approved update is interrupted, inspect `spite status TARGET` first.
+
+- During opening, repeat the same update command if no cycle is active. The runner can reuse a matching start record written before the configuration change. It refuses to attach a different approval.
+- During a directory replacement, retry the same survey with the approved pages. You can also run `spite update TARGET --recover` to restore the prior directory or validate an already installed replacement before retrying. Do not edit the journal or remove the archive. A changed or missing recovery copy requires inspection.
+- After the clean release commit, if the cycle still appears open, run `spite update TARGET --recover`. It checks the clean working tree, prior release link and exported record before closing the cycle. No model executes during this command.
+- An older workspace without a journal cannot establish which directory move was interrupted. Compare the archived survey with its recorded digests and restore from a trusted copy before continuing. Recovery never guesses which archive to use.
+
+For newly approved updates, the runner fingerprints the previously tested files. Each new or changed checklist ID needs a new or changed test body with that ID. In Python, use a test function or method starting with `test` and an explicit assertion, such as `assert` or `self.assertEqual`. Names, comments and docstrings alone do not count as a changed body. Other languages use a coarser file comparison. Removed IDs must disappear from the tests. This is a structural check. Review the expectations and run the complete suite.
+
+### Two-release local benchmark
+
+Choose installed native Ollama models. The auditor must use different weights from the drafting and worker models. The tuning file must match the drafting model. By default the worker also handles the second release. Use `--update-worker MODEL` to explicitly assign a different installed model to second-release review, implementation, tests and documentation. Run this from the extracted skill directory.
+
+```sh
+python -I scripts/qualify_update.py --model DRAFTER --worker WORKER --auditor AUDITOR --tuning PROFILE --out RESULTS
+```
+
+This opt-in synthetic run uses Docker. It creates a new word-count utility, verifies its export, then approves a saved-page revision adding `--double`. The updated tests include independent probes for both old and new behavior. Both releases must pass the isolation report and their standalone verifiers. The results directory contains private logs, model metadata and synthetic workspaces. Use `--update-worker MODEL` to select a different worker for the second release. Use `--check-name` to include registry queries for the synthetic package name. Nothing is published.
+
 ## Offline dashboard
 
 Run `spite dashboard TARGET --out summary.html` with a new filename outside both repositories. Open it locally and regenerate under a new name to refresh. The snapshot includes completed stages, earlier failures and aggregate measurements. It omits free text, paths, model names and credentials. Cost is unknown unless every session reports a USD amount. Review timing and usage data before sharing.

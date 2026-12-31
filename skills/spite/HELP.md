@@ -14,6 +14,8 @@ Type `/spite` followed by what you want, in your own words. If you installed SPI
 | Sort a list of candidate products | `/spite scout this list: candidates.txt` |
 | Start on a product | `/spite start on Acme Notes, acme.example` |
 | Carry on where you left off | `/spite where are we with acme?` |
+| Recover an interrupted survey swap or release close | `spite update TARGET --recover` ([recovery instructions](references/assisted.md#recovery-and-changed-test-evidence)) |
+| Preview a saved-page update | `spite update TARGET --from-dir PAGES --plan` ([instructions](references/assisted.md#plan-a-saved-page-update)) |
 | Bring a released clone up to date | `/spite update acme` |
 | Check a release's records | `/spite verify the provenance folder in this repo` |
 | Read this again | `/spite help` |

@@ -35,6 +35,17 @@ def words():
             p.kill()
 
 
+def words_update():
+    words()
+    for data, count in ((b"", 0), (b"single", 2), (b"red blue\nthree", 6), ("a\u2002b".encode(), 4)):
+        result = invoke("--double", data=data)
+        require(result.stdout == f"{count}\n".encode() and not result.stderr,
+                "double mode returned an incorrect count or output format")
+    for args in (("--double", "extra"), ("--double", "--double"), ("--dou",)):
+        result = invoke(*args, status=2)
+        require(not result.stdout and result.stderr.strip(), "malformed option must produce usage")
+
+
 def habits():
     def run(*args, day=1, store="a", status=0):
         return invoke("--store", f"/tmp/{store}.json", "--today", f"2026-03-{day:02d}", *args,
@@ -101,7 +112,7 @@ def transfer(run):
 
 if __name__ == "__main__":
     try:
-        {"words": words, "habits": habits}[sys.argv[1]]()
+        {"words": words, "words-update": words_update, "habits": habits}[sys.argv[1]]()
     except (AssertionError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
         print("Probe failed:", str(exc)[:3000])
         sys.exit(1)

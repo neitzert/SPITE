@@ -195,6 +195,8 @@ def requirements(policy):
         "diagnose": [spec, "INTERFACE.md", "reports/test-report.txt", "tests/"],
         "emit": [spec, "INTERFACE.md"],
     }[role]
+    if policy.get("update_inputs"):
+        return policy["update_inputs"]
     if policy.get("question"):
         return [policy["question"]]
     if policy.get("delta_lock") and role in ("builder", "tester"):
@@ -467,6 +469,10 @@ def review_reply(text, evidence, required_terms=()):
     return spec.strip() + "\n", notes.strip() + "\n"
 
 
+def audit_candidates(evidence):
+    return [evidence[key] for key in ("spec/reviewed-spec.md", "spec/reviewed-delta.md") if key in evidence]
+
+
 def audit_prompt(evidence):
     """Separate generated notes, primary sources and candidate lines for attribution."""
     raw = [value for key, value in evidence.items() if key.startswith("survey/raw/")]
@@ -475,7 +481,8 @@ def audit_prompt(evidence):
         sections.append(("RESEARCH NOTES ONLY (not vendor text)", evidence["survey/observations.md"]))
     for source in raw or [evidence["survey/observations.md"]]:
         sections.append(("PRIMARY SOURCE (second excerpt only)", source.splitlines()))
-    sections.append(("CANDIDATE (first excerpt only)", evidence["spec/reviewed-spec.md"].splitlines()))
+    for text in audit_candidates(evidence):
+        sections.append(("CANDIDATE (first excerpt only)", text.splitlines()))
     return "\n\n".join(label + "\n" + json.dumps(data, ensure_ascii=False, indent=1)
                          for label, data in sections)
 
@@ -610,7 +617,7 @@ def audit_errors(rows, evidence):
         sources = [evidence["survey/observations.md"]]
     errors = []
     for index, row in enumerate(rows, 1):
-        for key, docs in (("candidate", [evidence["spec/reviewed-spec.md"]]), ("source", sources)):
+        for key, docs in (("candidate", audit_candidates(evidence)), ("source", sources)):
             value = row.get(key) if isinstance(row, dict) else None
             if (not isinstance(value, str) or not value.strip() or len(value) > 240
                     or not value.isprintable() or " | " in value
@@ -633,7 +640,7 @@ def audit_quotes(verdict, evidence):
     sources = [value for key, value in evidence.items() if key.startswith("survey/raw/")]
     if not sources:
         sources = [evidence["survey/observations.md"]]
-    spec = evidence["spec/reviewed-spec.md"]
+    candidates = audit_candidates(evidence)
     for line in verdict.splitlines():
         match = re.fullmatch(r"\s*(?:-\s*)?FINDING:\s*(.+)", line)
         if not match:
@@ -642,7 +649,8 @@ def audit_quotes(verdict, evidence):
         if len(fields) != 3 or not all(fields):
             return False
         candidate, quote, reason = fields
-        if not quoted_passage(candidate, spec) or not any(quoted_passage(quote, source) for source in sources):
+        if not any(quoted_passage(candidate, doc) for doc in candidates) or not any(
+                quoted_passage(quote, source) for source in sources):
             return False
     return bool(verdict.strip())
 
@@ -742,7 +750,8 @@ def run(provider, model, policy, body, task):
                 + "\nOutput raw Python starting with import, from, or a comment. Never include a filename "
                   "header or Markdown. The runner handles other files separately. No function calls.")
     elif direct:
-        if (policy["role"] not in ("reviewer", "auditor") or policy.get("update") or policy.get("question")
+        if (policy["role"] not in ("reviewer", "auditor") or policy.get("question")
+                or (policy.get("update") and (reviewing or not policy.get("audit_update")))
                 or not {"Read", "Write"} <= set(policy["tools"])):
             raise SessionError("Invalid direct review policy.")
         tools = []
@@ -806,6 +815,8 @@ def run(provider, model, policy, body, task):
         if reviewing and not typed:
             task += "\n" + checklist_prompt(json.loads(evidence))
         bundle = "Evidence (JSON): " + evidence if reviewing else audit_prompt(json.loads(evidence))
+        if policy.get("audit_update"):
+            task += " Check both candidate documents, the revised specification and the release delta."
         task = bundle + "\n\n" + task
     elif passages:
         if policy["role"] != "reviewer" or policy["tools"]:
@@ -1111,6 +1122,23 @@ def run(provider, model, policy, body, task):
                     problem = ("Missing required survey output: " + ", ".join(pending) +
                                ". Save each missing file. The observation log needs at least 50 words "
                                "of supported observations. Preserve existing source rows.")
+            elif (policy.get("update") and policy["role"] in ("reviewer", "partition")
+                  and not policy.get("question") and not policy.get("passage_ids")):
+                file_prefix = "reviewed" if policy["role"] == "reviewer" else "draft"
+                pending = sorted({f"spec/{file_prefix}-spec.md", f"spec/{file_prefix}-delta.md"} - writes)
+                if pending:
+                    problem = "Missing required update output. Write each file: " + ", ".join(pending)
+                elif policy.get("update_inputs"):
+                    import spite_roadmap
+                    files = ("baseline-spec", file_prefix + "-spec", file_prefix + "-delta")
+                    texts = [execute(policy, "Read", {"path": "spec/" + key + ".md"}, reads, writes)
+                             for key in files]
+                    issues = spite_roadmap.delta_errors(*texts)
+                    if issues:
+                        problem = (f"Use Write to replace spec/{file_prefix}-delta.md with the corrected "
+                                   "## Added, ## Changed and ## Removed sections. Keep each ID in just "
+                                   "one section. For duplicate checklist IDs fix the specification first. "
+                                   + ". ".join(issues))
             elif policy["role"] not in ("identify", "diagnose") and not writes:
                 problem = "No successful Write or Edit. Check the private audit log."
             elif policy["role"] == "auditor" and "spec/audit-findings.md" in writes:
@@ -1132,8 +1160,11 @@ def run(provider, model, policy, body, task):
         messages.append(turn)
         batch = []
         for ident, name, args in parsed:
-            result = (execute(policy, name, args, reads, writes)
-                      if name in policy["tools"] else "Invalid tool or arguments")
+            if policy.get("single_suite") and name == "Write" and not set(required).issubset(reads):
+                result = "Read all required inputs before replacing the suite."
+            else:
+                result = (execute(policy, name, args, reads, writes)
+                          if name in policy["tools"] else "Invalid tool or arguments")
             if name in ("Write", "Edit") and result.startswith("Invalid protocol token."):
                 rejected_writes.add(args["path"])
             elif name in ("Write", "Edit") and result == "OK":
@@ -1156,6 +1187,11 @@ def run(provider, model, policy, body, task):
                              "The repair was saved. Finish now with a brief summary if complete. "
                              "Do not reread the same inputs or write test runners. The sandbox will "
                              "execute the full suite. If further changes are essential, make them now."})
+        if (policy.get("single_suite") and policy["role"] == "tester" and not rejected_writes
+                and "tests/test_conformance.py" in writes and all(path in reads for path in required)
+                and any(name == "Write" and result == "OK" for name, args, result in batch)):
+            # One complete suite was requested. Discovery, coverage and execution remain mandatory.
+            return "Updated the requested conformance suite."
         if (policy["role"] == "tester" and "tests/test_conformance.py" in writes
                 and all(path in reads for path in required) and not interface_reminded):
             interface_reminded = True

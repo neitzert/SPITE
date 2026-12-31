@@ -1,4 +1,6 @@
-# SPITE 0.5.0
+# SPITE 0.6.0
+
+**Stable release** [Download 0.6.0](https://github.com/neitzert/SPITE/releases/tag/v0.6.0). Version 0.6 adds [planned updates from saved pages](skills/spite/references/assisted.md#plan-a-saved-page-update). Preview a complete replacement with `spite update TARGET --from-dir PAGES --plan` before opening an update cycle. Use `spite update TARGET --recover` after an interrupted survey replacement or release closure. Added and changed checklist items require new test evidence, and the full suite must pass.
 
 [Assisted runs and local optimization](skills/spite/references/assisted.md) covers planning, checkpoints, local performance calibration and qualification. Use `spite run TARGET --plan` to inspect routing before starting. Use `spite changes TARGET --from-dir PAGES` to compare saved inputs and `spite dashboard TARGET --out summary.html` to inspect completed stages offline. You choose the provider for each role. The local models used for qualification are optional.
 
@@ -37,6 +39,10 @@ A repository on your machine, ready for you to publish, containing:
 - a licence you chose (AGPL-3.0 or Apache-2.0) and a new name with no reference to the original
 - `PROVENANCE.md` and a `provenance/` folder: the list of sources with dates, the frozen specification and its hash, a hash-chained record of every step on both sides, and `verify.py`, which anyone can run to confirm the records are complete and unaltered
 
+## 0.6.0 qualification
+
+Two independent runs of the saved-page update scenario took 181 and 194 seconds. In each, a word counter gained a new option while retaining its original behavior. All four exports passed verification and isolation checks. Three additional habits builds and five word-count builds passed. These synthetic tests used local Ollama and Docker on Windows. The 14 adapter policies were checked offline. Choose your own models and test their behavior before relying on them.
+
 ## Isolation in 0.5
 
 Run `spite isolation check --docker` to test a clean snapshot with synthetic credentials and research markers. Run `spite isolation certify --matrix` for offline adapter checks. For an explicit live challenge, select a provider and model with `--live`.
@@ -57,7 +63,7 @@ On one local Ollama configuration, three consecutive habits runs finished in 218
 
 ## Install
 
-Download [spite.skill for 0.5.0](https://github.com/neitzert/SPITE/releases/download/v0.5.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v0.5.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
+Download [spite.skill for 0.6.0](https://github.com/neitzert/SPITE/releases/download/v0.6.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v0.6.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
 
 **In Codex.** Copy `skills/spite` to `~/.agents/skills/spite`, start a new session and type `$spite help`. Codex coordinates the steps. Select a role provider separately.
 
