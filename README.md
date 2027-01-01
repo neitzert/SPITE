@@ -4,6 +4,10 @@ SPITE turns public documentation into an independently built project with tests 
 
 ## Start here
 
+**[Follow the illustrated walkthrough](docs/first-run.md)** to build a habit tracker from the bundled example, run one stage at a time and verify the finished export.
+
+[![SPITE dashboard after the first survey. The stage passed and the run paused as requested.](docs/images/metrics.png)](docs/first-run.md#4-run-one-stage)
+
 **Stable release** [Download 1.2.0](https://github.com/neitzert/SPITE/releases/download/v1.2.0/spite.skill) and follow [manual installation](#install).
 
 **Guided setup** From the [1.2.0 source checkout](https://github.com/neitzert/SPITE/tree/v1.2.0), run `pipx install .` or `uv tool install .` with Python 3.10 or later. Open a terminal in a new private folder, then run
