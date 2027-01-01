@@ -1584,6 +1584,21 @@ class Count(unittest.TestCase):
         self.assertIn("C1", impact["changed"])
         self.assertFalse(impact["affected_without_test"])
         if rehearsal is not None:
+            import spite_agent
+            project = spite_agent.Project(argparse.Namespace(root=root, target="demo", project="team",
+                                                             pages=pages))
+            view = project.view("verify")
+            self.assertEqual((view["verdict"], view["predecessor"]), ("consistent", "linked"))
+            self.assertEqual(project.view("coverage")["recorded_test"], "pass")
+            self.assertEqual(project.view("status")["release_count"], 2)
+            self.assertFalse(any(project.view("update_preview")["changes"].values()))
+            verifier = clean / "provenance/verify.py"
+            prior_verifier = verifier.read_bytes()
+            try:
+                verifier.write_text("raise RuntimeError('untrusted')", encoding="utf-8")
+                self.assertEqual(project.view("verify")["verdict"], "failed")
+            finally:
+                verifier.write_bytes(prior_verifier)
             shutil.copytree(clean / "provenance", rehearsal / "second")
             spite.main(["--root", str(source_workspace), "migrate", "demo", "--to", str(root), "--check-rollback"])
             source = source_workspace / "spite-tally"

@@ -20,6 +20,7 @@ import spite
 PUBLISHED = {
     "50c3402776c49c64acd8a6c580980908f7afabad5701a77e938f14aa4bedb1ee": "0.8.0",
     "ac98d393aa1bb19aaaa8e93fe7342ed98a7477944b7fafd4826c62ff4733390d": "0.9.0",
+    "aeb53dda0588b8e0388f9d85707c81b9ae11f1138638406a4add68d7d30e7e67": "1.0.0",
 }
 
 

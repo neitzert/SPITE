@@ -162,7 +162,7 @@ def identity(ctx, api):
             "routes": routes, "fallbacks": ctx.cfg.get("fallbacks", {}), "local_only": bool(ctx.cfg.get("local_only")), "clean": str(ctx.clean)}
 
 
-def assisted(ctx, api):
+def assisted(ctx, api, *, admit=None, request=None):
     api.updates.require_started(ctx, api)
     a = ctx.args
     path = ctx.state / "run.json"
@@ -204,6 +204,8 @@ def assisted(ctx, api):
             old["identity"].setdefault("fallbacks", {})
         if resume and old["identity"] != route:
             api.die("routing or workspace changed. Inspect config --effective and use run --restart")
+        if admit is not None:
+            admit()
         if not resume and flag.exists():
             flag.unlink()
         if resume and flag.exists() and json.loads(flag.read_text()) == "pause":
@@ -288,6 +290,10 @@ def assisted(ctx, api):
             state["events"].append(dict(stage=stage, action=reason, exit=result.returncode, sessions=metrics,
                                         seconds=round(time.monotonic() - then, 2)))
             save("failed" if result.returncode else "completed", stage)
+            if request is not None:
+                signal = request()
+                if signal and not flag.exists():
+                    atomic(flag, signal)
             if flag.exists():
                 save("cancelled" if json.loads(flag.read_text()) == "cancel" else "paused", "operator")
                 return

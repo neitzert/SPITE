@@ -21,6 +21,8 @@ In Codex, invoke this skill with `$spite` and use `$spite help` for help. Only o
 
 For assisted execution and native Ollama tuning, read [assisted runs](references/assisted.md). Preview with `spite run TARGET --plan`. Obtain operator decisions at each manual checkpoint. Keep existing workspace choices. For a new setup, use the user's chosen provider. If unclear, establish where role inputs may be sent before starting sessions. Read [provider setup](references/providers.md) for supported providers, JSON routing profiles and the experimental Codex CLI worker. Pass the selected provider and model to doctor, demo or init. API roles require saved research, human terms review and a tool-capable model. Live research and scout require Claude Code. Never silently switch providers. Inspect `spite config <target> --effective` before using an existing workspace. Flag any unexpected overrides before sending inputs. For local-only role sessions, use the installed Ollama model and enable `--local-only` on init, demo or config. Only use `doctor --probe` when an inference request is intended.
 
+For read-only project views, handoff reports or the optional local MCP server, see [agent access](references/agent.md). Keep this connection on the coordinating side. Never attach it to restricted workers or issue approval tickets on behalf of the operator.
+
 ## How to open
 
 The user may never have seen this before, and nothing on their screen explains it. Before you run anything, make sure they know where they are. How you open depends on what they asked:

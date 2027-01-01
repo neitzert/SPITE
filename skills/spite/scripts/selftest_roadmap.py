@@ -679,7 +679,7 @@ updates.record_start(ctx,spite,{"update_cycle":{}},{"previous_release_record_sha
             self.assertEqual(exc.exception.code, 2)
 
     def test_previous_archive_selection(self):
-        self.assertCountEqual(rehearse.PUBLISHED.values(), ["0.8.0", "0.9.0"])
+        self.assertCountEqual(rehearse.PUBLISHED.values(), ["0.8.0", "0.9.0", "1.0.0"])
         for index, version in enumerate(list(rehearse.PUBLISHED.values())):
             folder = self.root / str(index)
             folder.mkdir()

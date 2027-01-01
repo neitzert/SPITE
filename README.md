@@ -1,8 +1,10 @@
-# SPITE 1.0.0
+# SPITE 1.1.0
+
+**[Agent access](skills/spite/references/agent.md)** Give a coordinating assistant a redacted project view, preview saved-page updates or check the latest release offline. Use the existing CLI for JSON and Markdown, or install the optional MCP server. The server defaults to read-only access. Operators can authorize one stage at a time.
 
 [Install](#install) | [Try the demo](#try-it) | [Upgrade a workspace](#upgrade-and-recover) | [Choose a provider](skills/spite/references/providers.md)
 
-**[Release rehearsal](skills/spite/references/assisted.md#release-rehearsal)** Test a package in a temporary skill directory, migrate a sample workspace and verify its original and updated exports offline. Rehearse upgrades from 0.8.0 or 0.9.0 with recovery checks at update startup and release closure.
+**[Release rehearsal](skills/spite/references/assisted.md#release-rehearsal)** Test a package in a temporary skill directory, migrate a sample workspace and verify its original and updated exports offline. Rehearse upgrades from 0.8.0, 0.9.0 or 1.0.0 with recovery checks at update startup and release closure.
 
 **[Workspace migration](skills/spite/references/assisted.md#copy-a-workspace)** Preview a migration with `spite --root ORIGINAL migrate TARGET --to COPY --plan`. The original stays in place.
 
@@ -84,7 +86,7 @@ On one local Ollama configuration, three consecutive habits runs finished in 218
 
 ## Install
 
-Download [spite.skill for 1.0.0](https://github.com/neitzert/SPITE/releases/download/v1.0.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v1.0.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
+Download [spite.skill for 1.1.0](https://github.com/neitzert/SPITE/releases/download/v1.1.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v1.1.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
 
 **In Codex.** Copy `skills/spite` to `~/.agents/skills/spite`, start a new session and type `$spite help`. Codex coordinates the steps. Select a role provider separately.
 

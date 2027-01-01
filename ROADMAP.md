@@ -106,3 +106,7 @@ Eight fresh builds and two linked update trials passed with local Ollama models.
 The fresh install and direct upgrades from 0.8.0 and 0.9.0 passed on Windows and Ubuntu under WSL using Docker Desktop. Recovery tests interrupted update startup and release closure, confirmed that each release was recorded once and compared the original export byte for byte. Twenty retained synthetic workspaces from the two earlier versions also passed migration and rollback checks on Windows.
 
 For future releases, keep earlier packages available for upgrade tests and repeat the recovery checks before expanding the supported platform list. The [upgrade guide](README.md#upgrade-and-recover) explains how to preserve the original workspace.
+
+## 1.1.0 agent access
+
+Provide a shared view of one trusted local workspace through the CLI and an optional MCP stdio server. Keep read-only access as the default. Operator mode requires a separate local decision for each stage. Test portable reports, ticket expiry, reconnects, cancellation, competing clients and the existing isolation boundaries. Keep publication outside the agent interface.

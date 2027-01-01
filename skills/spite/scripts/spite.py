@@ -3609,6 +3609,7 @@ assets/demo-target/03-export-format.md
 assets/demo-target/04-pricing.md
 assets/licenses/AGPL-3.0.txt
 assets/licenses/Apache-2.0.txt
+references/agent.md
 references/assisted.md
 references/isolation.md
 references/process.md
@@ -3616,9 +3617,11 @@ references/providers.md
 references/records.md
 scripts/benchmark.py
 scripts/spite_acceptance.py
+scripts/spite_agent.py
 scripts/qualify.py
 scripts/qualify_update.py
 scripts/rehearse.py
+scripts/selftest_agent.py
 scripts/selftest_api.py
 scripts/selftest_guard.py
 scripts/selftest_isolation.py
@@ -3885,7 +3888,12 @@ def cmd_providers(args):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="spite", description="SPITE clean-room pipeline runner")
+    args_in = sys.argv[1:] if argv is None else argv
+    if args_in[:1] == ["agent"]:
+        import spite_agent
+        return spite_agent.main(args_in[1:])
+    ap = argparse.ArgumentParser(prog="spite", description="SPITE clean-room pipeline runner",
+                                 epilog="Use spite agent --help for views and optional MCP access.")
     ap.add_argument("--root", help="folder that holds the two repos (default: $SPITE_ROOT or the current folder)")
     ap.add_argument("--provider", choices=spite_api.PROVIDERS,
                      help="session override or initial workspace default (default: SPITE_PROVIDER or claude)")
