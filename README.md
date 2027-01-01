@@ -1,10 +1,26 @@
-# SPITE 1.1.0
+# SPITE 1.2.0
+
+SPITE turns public documentation into an independently built project with tests and a record of how it was made.
+
+## Start here
+
+**Stable release** [Download 1.2.0](https://github.com/neitzert/SPITE/releases/download/v1.2.0/spite.skill) and follow [manual installation](#install).
+
+**Guided setup** From the [1.2.0 source checkout](https://github.com/neitzert/SPITE/tree/v1.2.0), run `pipx install .` or `uv tool install .` with Python 3.10 or later. Open a terminal in a new private folder, then run
+
+```sh
+spite setup
+spite optimize --auto
+spite demo
+```
+
+Skip optimization for hosted-only projects. The demo prints the route for every role and stops before inference. Follow the [getting started guide](skills/spite/references/start.md) to choose Eco, Balanced or Brrr, compare local models, connect a coordinating agent and run the first survey.
 
 **[Agent access](skills/spite/references/agent.md)** Give a coordinating assistant a redacted project view, preview saved-page updates or check the latest release offline. Use the existing CLI for JSON and Markdown, or install the optional MCP server. The server defaults to read-only access. Operators can authorize one stage at a time.
 
 [Install](#install) | [Try the demo](#try-it) | [Upgrade a workspace](#upgrade-and-recover) | [Choose a provider](skills/spite/references/providers.md)
 
-**[Release rehearsal](skills/spite/references/assisted.md#release-rehearsal)** Test a package in a temporary skill directory, migrate a sample workspace and verify its original and updated exports offline. Rehearse upgrades from 0.8.0, 0.9.0 or 1.0.0 with recovery checks at update startup and release closure.
+**[Release rehearsal](skills/spite/references/assisted.md#release-rehearsal)** Test a package in a temporary skill directory, migrate a sample workspace and verify its original and updated exports offline. Rehearse upgrades from 0.8.0, 0.9.0, 1.0.0 or 1.1.0 with recovery checks at update startup and release closure.
 
 **[Workspace migration](skills/spite/references/assisted.md#copy-a-workspace)** Preview a migration with `spite --root ORIGINAL migrate TARGET --to COPY --plan`. The original stays in place.
 
@@ -86,7 +102,7 @@ On one local Ollama configuration, three consecutive habits runs finished in 218
 
 ## Install
 
-Download [spite.skill for 1.1.0](https://github.com/neitzert/SPITE/releases/download/v1.1.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v1.1.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
+Download [spite.skill for 1.2.0](https://github.com/neitzert/SPITE/releases/download/v1.2.0/spite.skill) or use the [tagged source](https://github.com/neitzert/SPITE/tree/v1.2.0). The skill package is a ZIP archive. Extract it to get the `spite` folder for manual installation.
 
 **In Codex.** Copy `skills/spite` to `~/.agents/skills/spite`, start a new session and type `$spite help`. Codex coordinates the steps. Select a role provider separately.
 
@@ -113,7 +129,7 @@ Keep the previous installation and original workspace until you have verified th
 
 | Situation | What to do |
 | --- | --- |
-| Test the upgrade first | Follow the [release rehearsal](skills/spite/references/assisted.md#release-rehearsal) with the published 0.8.0 or 0.9.0 archive. The rehearsal checks the archive digest before running its CLI. |
+| Test the upgrade first | Follow the [release rehearsal](skills/spite/references/assisted.md#release-rehearsal) with the published 0.8.0, 0.9.0, 1.0.0 or 1.1.0 archive. The rehearsal checks the archive digest before running its CLI. |
 | Migrate a workspace | Run `spite --root ORIGINAL migrate TARGET --to COPY --plan`. Review the plan, repeat without `--plan`, then check `spite --root COPY status TARGET` and `spite --root COPY config TARGET --effective`. |
 | Resume an interrupted assisted stage | Inspect the repositories, then run `spite --root COPY resume TARGET --recover`. Supply saved pages and tuning paths again as needed. Freeze and emit still require operator decisions. |
 | Update startup stopped before configuration was saved | Repeat the original approved update command in the affected workspace. Resolve this before migrating. |

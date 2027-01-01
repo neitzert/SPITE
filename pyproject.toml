@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spite-cli"
+version = "1.2.0"
+description = "SPITE clean-room build pipeline and optional local agent interface"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.30,<2"]
+
+[project.scripts]
+spite = "spite_cli.launcher:main"
+
+[tool.setuptools]
+packages = ["spite_cli"]
+package-dir = {spite_cli = "skills/spite"}
+include-package-data = false

@@ -110,3 +110,7 @@ For future releases, keep earlier packages available for upgrade tests and repea
 ## 1.1.0 agent access
 
 Provide a shared view of one trusted local workspace through the CLI and an optional MCP stdio server. Keep read-only access as the default. Operator mode requires a separate local decision for each stage. Test portable reports, ticket expiry, reconnects, cancellation, competing clients and the existing isolation boundaries. Keep publication outside the agent interface.
+
+## 1.2.0 guided setup
+
+Install the CLI in an isolated Python environment or use the portable skill. Check that the packages contain the same skill files. Test local, hosted and hybrid plans without sending project data during setup. Measure Eco, Balanced and Brrr with synthetic local inputs. Require a guarded tool exercise before recommending a model. Keep recommendations separate from active routes. Rehearse upgrades from 0.8.0 through 1.1.0 and verify the live synthetic exports offline.

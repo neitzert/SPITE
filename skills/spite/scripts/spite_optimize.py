@@ -114,7 +114,8 @@ def calibrate(args):
         if data.get("repeats") != repeats or data.get("trials") != args.trials:
             raise ValueError("calibration workload differs. Recalibrate with --refresh")
         print("Using saved calibration", path)
-        print("Recommended context", data["recommended"])
+        if not getattr(args, "auto", False):
+            print("Recommended context", data["recommended"])
         return
     if path.exists() and args.out:
         if not args.refresh:
@@ -137,7 +138,8 @@ def calibrate(args):
             running = next((m for m in active if m.get("name") in (model, model + ":latest")
                             or m.get("digest") == result.get("digest", "missing")), None)
             if not running or running.get("context_length") != ctx:
-                raise ValueError("Ollama did not apply the requested context")
+                raise ValueError(f"Ollama did not apply the requested context ({ctx}). "
+                                 "Wait for cached models to expire and retry.")
             trials.append(dict(model_bytes=running.get("size"), vram_bytes=running.get("size_vram"),
                                prompt_tokens=result["prompt_eval_count"], output_tokens=result["eval_count"],
                                prompt_tps=rate(result["prompt_eval_count"], result["prompt_eval_duration"]),
@@ -155,7 +157,8 @@ def calibrate(args):
     data = dict(format="spite-tuning-1", fingerprint=key, model=model, measured=int(time.time()),
                 repeats=repeats, trials=args.trials, contexts=contexts, recommended=choose(rows), measurements=rows)
     atomic(path, data)
-    print("Recommended context", data["recommended"], "saved to", path)
+    if not getattr(args, "auto", False):
+        print("Recommended context", data["recommended"], "saved to", path)
 
 
 def read_profile(path, key, contexts=None):
@@ -230,8 +233,14 @@ def register(sub):
     p.set_defaults(standalone=True, fn=lambda args: print(json.dumps(hardware(), indent=2)))
     for name in ("benchmark", "optimize"):
         p = sub.add_parser(name, help="measure native Ollama throughput with synthetic input")
-        p.add_argument("--local", action="store_true", required=True)
-        p.add_argument("--contexts", type=int, nargs="+", default=[8192, 12288, 24576])
+        mode = p.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--local", action="store_true")
+        if name == "optimize":
+            mode.add_argument("--auto", action="store_true", help="calibrate setup's local route and test tools")
+            p.add_argument("--preset", choices=("eco", "balanced", "brrr"))
+            p.add_argument("--compare", action="append", metavar="MODEL",
+                           help="also measure an installed local candidate (repeat up to three times)")
+        p.add_argument("--contexts", type=int, nargs="+")
         p.add_argument("--trials", type=int, choices=range(1, 6), default=2)
         p.add_argument("--out")
         p.add_argument("--refresh", action="store_true")
@@ -240,6 +249,12 @@ def register(sub):
 
 def command(args):
     import spite_api
+    if getattr(args, "auto", False):
+        import spite_setup
+        return spite_setup.optimize(args)
+    if getattr(args, "preset", None) or getattr(args, "compare", None):
+        raise SystemExit("--preset and --compare require optimize --auto")
+    args.contexts = args.contexts or [8192, 12288, 24576]
     try:
         calibrate(args)
     except (OSError, KeyError, TypeError, AttributeError, ValueError, spite_api.SessionError) as exc:

@@ -5,6 +5,8 @@ description: Run SPITE (Survey, Partition, Isolate, Test, Emit), a clean-room pi
 
 # SPITE: Survey, Partition, Isolate, Test, Emit
 
+For installation, choosing providers and tuning a new machine, follow [guided setup](references/start.md). Start with `setup --inspect`. Use a fresh private workspace. Confirm model destinations and resource limits before calibration or inference. Keep keys out of profiles and chat.
+
 SPITE builds an independent implementation of an existing product without copying it. One group reads public material about the product and writes down what it does. A different group, which never sees the product or that material, builds from the written spec alone. The value of the result rests on being able to show that the wall between the two held, so every step is run through a runner that enforces the wall and writes a record.
 
 There are two repos per target and one gate between them:

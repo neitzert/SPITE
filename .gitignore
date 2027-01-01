@@ -2,3 +2,7 @@ work/
 __pycache__/
 *.pyc
 dist/
+.spite-setup/
+build/
+*.egg-info/
+.venv/

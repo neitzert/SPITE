@@ -3610,6 +3610,7 @@ assets/demo-target/04-pricing.md
 assets/licenses/AGPL-3.0.txt
 assets/licenses/Apache-2.0.txt
 references/agent.md
+references/start.md
 references/assisted.md
 references/isolation.md
 references/process.md
@@ -3622,6 +3623,8 @@ scripts/qualify.py
 scripts/qualify_update.py
 scripts/rehearse.py
 scripts/selftest_agent.py
+scripts/selftest_setup.py
+scripts/spite_setup.py
 scripts/selftest_api.py
 scripts/selftest_guard.py
 scripts/selftest_isolation.py
@@ -3912,6 +3915,8 @@ def main(argv=None):
     ap.add_argument("--keep-alive", type=int, help="native Ollama residency in seconds, 0 to 3600")
     ap.add_argument("--tuning", help="use measured native Ollama contexts for the matching local model")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    import spite_setup
+    spite_setup.register(sub)
     spite_optimize.register(sub)
     isolation.register(sub, sys.modules[__name__])
 
@@ -4044,7 +4049,9 @@ def main(argv=None):
     p.add_argument("--auto-push", choices=["on", "off"],
                    help="after each step, push both sides to their private repos (an outside, dated copy of every record)")
     add("backup", cmd_backup, "push both sides to the private destinations the operator chose")
-    p = add("demo", cmd_demo, "set up the built-in made-up target for a dry run")
+    p = sub.add_parser("demo", help="prepare and preview the setup demo or initialize a named demo")
+    p.add_argument("target", nargs="?")
+    p.set_defaults(fn=cmd_demo)
     p.add_argument("--local-only", action="store_true", help="restrict role sessions to local Ollama")
     p.add_argument("--codename")
 
@@ -4069,6 +4076,10 @@ def main(argv=None):
     v.set_defaults(fn=cmd_verify, standalone=True)
 
     args = ap.parse_args(argv)
+    if args.cmd == "demo" and args.target is None:
+        if args.local_only or args.codename or args.provider or args.model:
+            ap.error("use an explicit demo target with custom settings")
+        args.standalone, args.fn = True, spite_setup.demo
     if args.temperature is not None and not 0 <= args.temperature <= 2:
         ap.error("--temperature must be between 0 and 2")
     if args.keep_alive is not None and not 0 <= args.keep_alive <= 3600:
